@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,7 +113,7 @@ func awaitSettled(t *testing.T, ctx context.Context, client *opensearchapi.Clien
 		},
 	})
 	require.NoError(t, err)
-	require.False(t, resp.TimedOut, "the shards of %s did not settle: %+v", index, resp)
+	require.False(t, resp.TimedOut, "the shards of %q did not settle: %+v", index, resp)
 }
 
 // serverPlacement returns where the server has the started copies of index.
@@ -132,7 +133,7 @@ func serverPlacement(t *testing.T, ctx context.Context, client *opensearchapi.Cl
 		require.NotNil(t, r.Shard)
 		require.NotNil(t, r.Prirep)
 		require.NotNil(t, r.State)
-		require.Equal(t, "STARTED", *r.State, "shard %s copy %s of %s", *r.Shard, *r.Prirep, index)
+		require.Equal(t, "STARTED", *r.State, "shard %q copy %q of %q", *r.Shard, *r.Prirep, index)
 		require.NotNil(t, r.Node)
 
 		shard, err := strconv.Atoi(*r.Shard)
@@ -206,14 +207,14 @@ func placeShards(
 		awaitSettled(t, ctx, client, index, opensearchapi.HealthStatusGreen)
 	}
 
-	require.Equal(t, want, serverPlacement(t, ctx, client, index), "the server placed the copies of %s as laid out", index)
+	require.Equal(t, want, serverPlacement(t, ctx, client, index), "the server placed the copies of %q as laid out", index)
 
 	return want
 }
 
 // awaitTransportPlacement runs discovery until the transport's shard map of
-// index agrees with want, as read for each key in probes, and every shard in
-// want has been seen.
+// index agrees with want, as read for generated probe keys until every shard
+// in want has been seen.
 func awaitTransportPlacement(
 	t *testing.T, ctx context.Context, client *opensearchapi.Client, index string, want map[int]shardPlacement,
 ) {
@@ -249,21 +250,14 @@ func awaitTransportPlacement(
 
 		return true, nil
 	})
-	require.NoError(t, err, "the transport never learned where the shards of %s are: want %v, last saw %v", index, want, got)
+	require.NoError(t, err, "the transport never learned where the shards of %q are: want %v, last saw %v", index, want, got)
 }
 
+// mapsEqualPlacement reports whether a and b place every shard's copies alike.
 func mapsEqualPlacement(a, b map[int]shardPlacement) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for shard, p := range a {
-		q, ok := b[shard]
-		if !ok || p.primary != q.primary || !slices.Equal(p.nodes, q.nodes) {
-			return false
-		}
-	}
-
-	return true
+	return maps.EqualFunc(a, b, func(p, q shardPlacement) bool {
+		return p.primary == q.primary && slices.Equal(p.nodes, q.nodes)
+	})
 }
 
 // TestMGetDirectAnswersAsTheCoordinatorDoes places every copy of an index's
@@ -381,7 +375,8 @@ func TestMGetDirectAnswersAsTheCoordinatorDoes(t *testing.T) {
 			// The same number of documents in each shard, every fifth routed by a
 			// routing value rather than its id. Not refreshed: a realtime mget must
 			// still find every document.
-			lookup, _ := client.Client.Transport.(mgetShardLookup)
+			lookup, ok := client.Client.Transport.(mgetShardLookup)
+			require.True(t, ok, "%T keeps no shard map", client.Client.Transport)
 			counts := make(map[int]int, len(tt.layout))
 			ops := make([]opensearchapi.MGetOperation, 0, perShard*len(tt.layout)+3)
 			var targets []*opensearchtransport.ShardTarget
@@ -455,7 +450,7 @@ func TestMGetDirectAnswersAsTheCoordinatorDoes(t *testing.T) {
 					}
 
 					done := recorder.last(t)
-					t.Logf("direct mget, %s, over %v: %+v", fo.fanOut, placement, done)
+					t.Logf("direct mget, %q, over %v: %+v", fo.fanOut, placement, done)
 					require.Equal(t, len(ops), done.Docs)
 					require.Equal(t, 1, done.CoordinatorDocs, "only the document in an unknown index goes through a coordinator")
 					require.Zero(t, done.FailedDocs)
