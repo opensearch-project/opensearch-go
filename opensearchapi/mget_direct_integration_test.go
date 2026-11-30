@@ -214,10 +214,10 @@ func placeShards(
 
 // awaitTransportPlacement runs discovery until the transport's shard map of
 // index agrees with want, as read for generated probe keys until every shard
-// in want has been seen.
+// in want has been seen. It returns the transport's shard lookup.
 func awaitTransportPlacement(
 	t *testing.T, ctx context.Context, client *opensearchapi.Client, index string, want map[int]shardPlacement,
-) {
+) mgetShardLookup {
 	t.Helper()
 
 	lookup, ok := client.Client.Transport.(mgetShardLookup)
@@ -251,6 +251,8 @@ func awaitTransportPlacement(
 		return true, nil
 	})
 	require.NoError(t, err, "the transport never learned where the shards of %q are: want %v, last saw %v", index, want, got)
+
+	return lookup
 }
 
 // mapsEqualPlacement reports whether a and b place every shard's copies alike.
@@ -370,13 +372,11 @@ func TestMGetDirectAnswersAsTheCoordinatorDoes(t *testing.T) {
 			awaitSettled(t, ctx, client, index, opensearchapi.HealthStatusGreen)
 
 			placement := placeShards(t, ctx, client, index, nodes, tt.layout)
-			awaitTransportPlacement(t, ctx, client, index, placement)
+			lookup := awaitTransportPlacement(t, ctx, client, index, placement)
 
 			// The same number of documents in each shard, every fifth routed by a
 			// routing value rather than its id. Not refreshed: a realtime mget must
 			// still find every document.
-			lookup, ok := client.Client.Transport.(mgetShardLookup)
-			require.True(t, ok, "%T keeps no shard map", client.Client.Transport)
 			counts := make(map[int]int, len(tt.layout))
 			ops := make([]opensearchapi.MGetOperation, 0, perShard*len(tt.layout)+3)
 			var targets []*opensearchtransport.ShardTarget
