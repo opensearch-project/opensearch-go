@@ -7,6 +7,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Fixed
 
 - Fix `NewBulkIndexer` panicking with `sync: negative WaitGroup counter` when `BulkIndexerConfig.Context` is already cancelled and `NumWorkers` is more than 1. The workers were started before they were added to the WaitGroup, so a worker that saw the cancelled context could call `Done` first ([#1392](https://github.com/opensearch-project/opensearch-go/issues/1392), [#1393](https://github.com/opensearch-project/opensearch-go/pull/1393))
+- Fix discovery fetching routing metadata for indexes the client never uses, on every cycle. Discovery requested `_cluster/state/metadata` for every index in `/_cat/shards` without cached routing metadata, but keeps the result only for indexes the client has sent a request to by name, so it fetched the rest again on the next cycle. A client that searches only wildcard patterns such as `logs-*` uses no concrete index by name, so on a cluster with thousands of indexes each cycle requested metadata for all of them and threw the results away. Discovery now fetches metadata only for those indexes ([#1395](https://github.com/opensearch-project/opensearch-go/pull/1395))
 
 ## [4.8.2]
 
