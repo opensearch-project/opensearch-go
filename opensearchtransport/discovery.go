@@ -1869,11 +1869,12 @@ func (tr *Transport) fetchAndUpdateShardPlacement(ctx context.Context) {
 	}
 
 	// Enrich placement data with routing metadata (routing_num_shards and
-	// number_of_shards) for indexes with a cache entry that don't have it cached yet. This is
-	// a one-time fetch per index from _cluster/state/metadata. Both values
-	// are needed for murmur3 shard-exact routing; number_of_shards from
-	// metadata is the authoritative shard count (the _cat/shards-derived
-	// count can be transiently wrong during shard relocation).
+	// number_of_shards) for indexes with a cache entry but no routing
+	// metadata yet. This is a one-time fetch per index from
+	// _cluster/state/metadata. Both values are needed for murmur3
+	// shard-exact routing; number_of_shards from metadata is the
+	// authoritative shard count (the _cat/shards-derived count can be
+	// transiently wrong during shard relocation).
 	if tr.discoveryFeatures.routingNumShardsEnabled() {
 		tr.fetchRoutingNumShards(ctx, shardPlacement)
 	}
@@ -2159,14 +2160,15 @@ func (tr *Transport) getShardPlacement(ctx context.Context) (map[string]*indexSh
 
 // fetchRoutingNumShards fetches routing metadata (routing_num_shards,
 // number_of_shards and routing_partition_size) from the cluster state for
-// indexes with a cache entry that don't have it cached yet. This is a one-time fetch per
-// index --once populated, the values are stored in the indexShardMap and
-// persist across subsequent discovery cycles.
+// indexes with a cache entry but no routing metadata yet. This is a one-time
+// fetch per index --once populated, the values are stored in the
+// indexShardMap and persist across subsequent discovery cycles.
 //
 // Indexes without an entry in any of the router's caches are skipped:
-// updateFromDiscovery keeps placement only in existing entries, so their metadata
-// would be dropped and fetched again every cycle. See indexCache.register
-// for how an index gets an entry.
+// updateFromDiscovery keeps placement only in existing entries, so their
+// metadata would be dropped and fetched again every cycle. With no cache in
+// the policy tree nothing is fetched. See indexCache.register for how an
+// index gets an entry.
 //
 // These values are needed for murmur3 shard-exact routing:
 //

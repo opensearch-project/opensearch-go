@@ -245,7 +245,7 @@ func TestBucketNormalization_EqualScoresAtEquilibrium(t *testing.T) {
 func TestPolicyChain_SmoothedMaxBucketForIndex(t *testing.T) {
 	cache := newIndexCache(indexCacheConfig{})
 
-	// Create a entry and set its smoothed max bucket.
+	// Create an entry and set its smoothed max bucket.
 	entry := cache.getOrCreate("orders")
 	entry.clock = newTestClock()
 	entry.updateSmoothedMaxBucket(8.0)

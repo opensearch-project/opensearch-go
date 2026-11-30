@@ -347,12 +347,14 @@ func TestRoutingMetadataSkipsIndexesWithoutAnEntry(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		cached      [][]string // indexes with an entry in each of the router's caches
+		cached      [][]string // indexes requested by name, per router cache
+		registered  []string   // indexes looked up with ShardMap, in the first cache
 		wantFetched []string
 	}{
 		{name: "no entries", cached: [][]string{nil}},
 		{name: "pattern-only client", cached: [][]string{{"logs-*"}}},
 		{name: "one index in use", cached: [][]string{{"used"}}, wantFetched: []string{"used"}},
+		{name: "index looked up with ShardMap", cached: [][]string{nil}, registered: []string{"used"}, wantFetched: []string{"used"}},
 		{name: "index in use by the second cache", cached: [][]string{{"logs-*"}, {"used"}}, wantFetched: []string{"used"}},
 		{name: "index in use by both caches", cached: [][]string{{"used"}, {"used"}}, wantFetched: []string{"used"}},
 	}
@@ -384,16 +386,22 @@ func TestRoutingMetadataSkipsIndexesWithoutAnEntry(t *testing.T) {
 			}
 			tr.router = NewRouter(policies...)
 			tr.seedFallbackPool = testPool([]*Connection{conn})
+			for _, name := range tt.registered {
+				_, known := tr.ShardMap(name)
+				require.False(t, known, "%q has no shard map before discovery", name)
+			}
 
 			for range 2 {
 				tr.fetchAndUpdateShardPlacement(t.Context())
 			}
 
-			require.ElementsMatch(t, tt.wantFetched, requested, "each indexed entry is fetched once; others never")
+			require.ElementsMatch(t, tt.wantFetched, requested, "each index with an entry is fetched once; others never")
 			for i, cache := range caches {
 				for _, name := range tt.wantFetched {
 					if entry := cache.entryFor(name); entry != nil {
-						require.NotNil(t, entry.shardMap.Load(), "cache %d must receive the shard map for %q", i, name)
+						sm := entry.shardMap.Load()
+						require.NotNil(t, sm, "cache %d must receive the shard map for %q", i, name)
+						require.NotZero(t, sm.RoutingNumShards, "cache %d must receive routing metadata for %q", i, name)
 					}
 				}
 			}

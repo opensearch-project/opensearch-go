@@ -696,13 +696,13 @@ When a request arrives for an index, the routing pipeline interacts with the ind
     Request: POST /orders/_search
                     │
                     ▼
-    ┌────────────────────────────────────────┐
-    │  1. ENTRY LOOKUP                       │
-    │     entry = cache.getOrCreate("orders")│
-    │     entry.requestDecay += 1.0          │  ◄── volume tracking
-    │     K = effectiveFanOut(entry)         │  ◄── how many candidates?
-    │     shardNodes = entry.shardNodeNames  │  ◄── who has shard data?
-    └──────────────┬─────────────────────────┘
+    ┌──────────────────────────────────────────┐
+    │  1. ENTRY LOOKUP                         │
+    │     entry = cache.getOrCreate("orders")  │
+    │     entry.requestDecay += 1.0            │  ◄── volume tracking
+    │     K = effectiveFanOut(entry)           │  ◄── how many candidates?
+    │     shardNodes = entry.shardNodeNames    │  ◄── who has shard data?
+    └──────────────┬───────────────────────────┘
                    │
                    ▼
     ┌──────────────────────────────────────┐
