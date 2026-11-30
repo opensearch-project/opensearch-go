@@ -725,13 +725,15 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 		s.sealIfFull(ss.open)
 	}
 
+	// The slot this request freed goes first to a buffer already queued for it.
+	s.pump()
+
 	// If Add is still waiting for memory this request did not free enough, send the
-	// next fullest buffer.
+	// next fullest buffer, if a slot is still free for it.
 	if s.bi.budget.waiting() > 0 {
 		s.sealFullest(flushPressure)
 	}
 
-	s.pump()
 	s.Unlock()
 
 	s.bi.putItems(b.items)
