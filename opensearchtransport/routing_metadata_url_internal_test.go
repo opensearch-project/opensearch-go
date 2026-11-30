@@ -9,6 +9,7 @@
 package opensearchtransport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -291,14 +292,7 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 	t.Parallel()
 
 	indexes := routingMetadataIndexesForLine(t, routingMetadataMaxLineLength+1)
-	shards := make([]map[string]string, 0, len(indexes))
-	for _, index := range indexes {
-		shards = append(shards, map[string]string{
-			"index": index, "shard": "0", "prirep": "p", "state": "STARTED", "node": "node1",
-		})
-	}
-	shardBody, err := json.Marshal(shards)
-	require.NoError(t, err)
+	shardBody := catShardsBody(t, indexes)
 
 	var (
 		catRequests, metadataRequests int
@@ -309,7 +303,7 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 		mockhttp.NewRoundTripFunc(t, func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path == "/_cat/shards" {
 				catRequests++
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(shardBody)))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(shardBody))}, nil
 			}
 
 			batch := requireRoutingMetadataBatch(t, req, "")
@@ -340,6 +334,88 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 
 	require.Len(t, requested, len(indexes), "only the initial discovery cycle must fetch each index")
 	require.ElementsMatch(t, indexes, requested)
+}
+
+// Discovery fetches routing metadata only for indexes the client has a cache
+// slot for. The refresh keeps metadata only in existing slots, so fetching an
+// index without one would discard the result and fetch it again every cycle. A
+// client that only searches wildcard patterns has no slot for any concrete
+// index, so it fetches nothing. A router composed of several policies can hold
+// several caches, and a slot in any of them counts.
+func TestRoutingMetadataSkipsIndexesWithoutASlot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		slotted     [][]string // indexes slotted in each of the router's caches
+		wantFetched []string
+	}{
+		{name: "no slots", slotted: [][]string{nil}},
+		{name: "pattern-only client", slotted: [][]string{{"logs-*"}}},
+		{name: "one index in use", slotted: [][]string{{"used"}}, wantFetched: []string{"used"}},
+		{name: "index in use by the second cache", slotted: [][]string{{"logs-*"}, {"used"}}, wantFetched: []string{"used"}},
+		{name: "index in use by both caches", slotted: [][]string{{"used"}, {"used"}}, wantFetched: []string{"used"}},
+	}
+	shardBody := catShardsBody(t, []string{"used", "unused-1", "unused-2"})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var requested []string
+			tr, _, conn := newInternalReqTransport(t, nil, nil,
+				mockhttp.NewRoundTripFunc(t, func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/_cat/shards" {
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(shardBody))}, nil
+					}
+
+					batch := requireRoutingMetadataBatch(t, req, "")
+					requested = append(requested, batch...)
+					return &http.Response{StatusCode: http.StatusOK, Body: routingMetadataBody(t, batch)}, nil
+				}))
+			caches := make([]*indexSlotCache, 0, len(tt.slotted))
+			policies := make([]Policy, 0, len(tt.slotted))
+			for _, names := range tt.slotted {
+				cache := newIndexSlotCache(indexSlotCacheConfig{})
+				for _, name := range names {
+					cache.getOrCreate(name)
+				}
+				caches = append(caches, cache)
+				policies = append(policies, wrapWithRouter(NewNullPolicy(), cache, &shardCostForReads, poolSearch, nil))
+			}
+			tr.router = NewRouter(policies...)
+			tr.seedFallbackPool = testPool([]*Connection{conn})
+
+			for range 2 {
+				tr.fetchAndUpdateShardPlacement(t.Context())
+			}
+
+			require.ElementsMatch(t, tt.wantFetched, requested, "each slotted index is fetched once; others never")
+			for i, cache := range caches {
+				for _, name := range tt.wantFetched {
+					if slot := cache.slotFor(name); slot != nil {
+						require.NotNil(t, slot.shardMap.Load(), "cache %d must receive the shard map for %q", i, name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// catShardsBody is a /_cat/shards JSON response placing one started primary of
+// each index on node1.
+func catShardsBody(t *testing.T, indexes []string) []byte {
+	t.Helper()
+
+	shards := make([]map[string]string, 0, len(indexes))
+	for _, index := range indexes {
+		shards = append(shards, map[string]string{
+			"index": index, "shard": "0", "prirep": "p", "state": "STARTED", "node": "node1",
+		})
+	}
+	body, err := json.Marshal(shards)
+	require.NoError(t, err)
+
+	return body
 }
 
 func TestRoutingMetadataRequestTimeoutBoundsEachBatch(t *testing.T) {

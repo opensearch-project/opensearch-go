@@ -1869,7 +1869,7 @@ func (tr *Transport) fetchAndUpdateShardPlacement(ctx context.Context) {
 	}
 
 	// Enrich placement data with routing metadata (routing_num_shards and
-	// number_of_shards) for indexes that don't have it cached yet. This is
+	// number_of_shards) for slotted indexes that don't have it cached yet. This is
 	// a one-time fetch per index from _cluster/state/metadata. Both values
 	// are needed for murmur3 shard-exact routing; number_of_shards from
 	// metadata is the authoritative shard count (the _cat/shards-derived
@@ -2159,9 +2159,14 @@ func (tr *Transport) getShardPlacement(ctx context.Context) (map[string]*indexSh
 
 // fetchRoutingNumShards fetches routing metadata (routing_num_shards,
 // number_of_shards and routing_partition_size) from the cluster state for
-// indexes that don't have it cached yet. This is a one-time fetch per index
-// --once populated, the values are stored in the indexShardMap and persist
-// across subsequent discovery cycles.
+// slotted indexes that don't have it cached yet. This is a one-time fetch per
+// index --once populated, the values are stored in the indexShardMap and
+// persist across subsequent discovery cycles.
+//
+// Indexes without a slot in any of the router's caches are skipped:
+// updateFromDiscovery keeps placement only in existing slots, so their metadata
+// would be dropped and fetched again every cycle. See indexSlotCache.register
+// for how an index gets a slot.
 //
 // These values are needed for murmur3 shard-exact routing:
 //
@@ -2186,37 +2191,43 @@ func (tr *Transport) fetchRoutingNumShards(ctx context.Context, shardPlacement m
 		return
 	}
 
-	// Find which indexes need routing metadata by checking the cache.
+	// Find which indexes need routing metadata by checking every cache in
+	// the policy tree; updateShardPlacementTree writes to all of them.
 	routerPolicy, ok := tr.router.(Policy)
 	if !ok {
 		return
 	}
-	cache := findRouterCache(routerPolicy)
+	caches := findRouterCaches(routerPolicy)
 	var needFetch []string
 	for indexName := range shardPlacement {
-		if cache == nil {
-			needFetch = append(needFetch, indexName)
+		var cached *indexShardMap
+		slotted := false
+		for _, cache := range caches {
+			slot := cache.slotFor(indexName)
+			if slot == nil {
+				continue
+			}
+			slotted = true
+			if sm := slot.shardMap.Load(); sm != nil && sm.RoutingNumShards != 0 {
+				cached = sm
+				break
+			}
+		}
+		if !slotted {
 			continue
 		}
 
-		slot := cache.slotFor(indexName)
-		if slot == nil {
-			needFetch = append(needFetch, indexName)
-			continue
-		}
-
-		sm := slot.shardMap.Load()
-		if sm == nil || sm.RoutingNumShards == 0 {
+		if cached == nil {
 			needFetch = append(needFetch, indexName)
 			continue
 		}
 
 		// Already cached -- carry forward into the placement data.
-		shardPlacement[indexName].RoutingNumShards = sm.RoutingNumShards
-		shardPlacement[indexName].Replication = sm.Replication
-		shardPlacement[indexName].RoutingPartitionSize = sm.RoutingPartitionSize
-		if sm.NumberOfPrimaryShards > 0 {
-			shardPlacement[indexName].NumberOfPrimaryShards = sm.NumberOfPrimaryShards
+		shardPlacement[indexName].RoutingNumShards = cached.RoutingNumShards
+		shardPlacement[indexName].Replication = cached.Replication
+		shardPlacement[indexName].RoutingPartitionSize = cached.RoutingPartitionSize
+		if cached.NumberOfPrimaryShards > 0 {
+			shardPlacement[indexName].NumberOfPrimaryShards = cached.NumberOfPrimaryShards
 		}
 	}
 
