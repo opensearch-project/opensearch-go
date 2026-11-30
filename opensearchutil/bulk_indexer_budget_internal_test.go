@@ -496,3 +496,86 @@ func TestBulkIndexerAnsweredRequestSendsQueuedBufferFirst(t *testing.T) {
 	}
 	require.Equal(t, totalItems, total)
 }
+
+// TestBulkIndexerPressureLeavesOpenABufferThatMustWaitForItsID: documents that
+// belong to no shard are sent side by side, except that a buffer holding an id an
+// earlier buffer still has out waits for that request. Add waits for memory while
+// such a buffer is the fullest and the node has a slot free. Sealing it would free
+// nothing, since it cannot go out before the earlier request is answered, and it
+// would split the batch it is becoming, so it is left open.
+func TestBulkIndexerPressureLeavesOpenABufferThatMustWaitForItsID(t *testing.T) {
+	t.Parallel()
+
+	const (
+		perBatch = 8
+		filler   = perBatch / 2
+	)
+
+	itemBytes := docBytes("idx", "doc-0000", 1000)
+	server := stalledServer()
+
+	cfg := fixedBatches(itemBytes, perBatch)
+	cfg.NumWorkers = 2
+	cfg.ShardRouter = NoShardRouter
+	// Room for the held request's document, its id again, and the filler: Add
+	// waits on the next document, with the second buffer half full.
+	cfg.MaxMemoryBytes = int(itemBytes+itemStructBytes) * (2 + filler)
+	bi := newBulkClient(t, server, cfg)
+	indexer := bi.(*bulkClient)
+
+	blocked := make(chan struct{}, 1)
+	relieve := indexer.budget.onBlock
+	indexer.budget.onBlock = func() {
+		relieve()
+		select {
+		case blocked <- struct{}{}:
+		default:
+		}
+	}
+
+	item := func(id string, seq int) BulkIndexerItem {
+		return BulkIndexerItem{Action: actionIndex, Index: "idx", DocumentID: id, Body: seqBody(seq)}
+	}
+
+	// The first buffer holds the id alone and is sent; the server holds its
+	// request, so one of the node's two slots stays free.
+	require.NoError(t, bi.Add(t.Context(), item("doc-0000", 1000)))
+	indexer.sched.Lock()
+	first := indexer.sched.sink.sink.open
+	require.NotNil(t, first)
+	indexer.sched.seal(first, flushRequested, t.Context())
+	indexer.sched.Unlock()
+	receive(t, server.entered)
+
+	// The second buffer takes the id again, which makes it wait for the first,
+	// and the filler.
+	require.NoError(t, bi.Add(t.Context(), item("doc-0000", 1001)))
+	for i := range filler {
+		require.NoError(t, bi.Add(t.Context(), item(fmt.Sprintf("doc-%04d", i+1), 1002+i)))
+	}
+
+	added := make(chan error, 1)
+	go func() { added <- bi.Add(t.Context(), item("doc-9999", 1100)) }()
+	receive(t, blocked)
+
+	indexer.sched.Lock()
+	for _, b := range indexer.sched.sealed {
+		require.True(t, b.ready(), "a buffer that must wait for an earlier request with its id is left open")
+	}
+	indexer.sched.Unlock()
+	require.Zero(t, bi.Stats().NumPressureFlushes, "no buffer that can go out at once is open")
+
+	close(server.gate)
+	require.NoError(t, <-added)
+	require.NoError(t, bi.Close(t.Context()))
+
+	var seqs []int
+	for _, r := range server.requests() {
+		for _, a := range r.actions {
+			if a.meta.DocumentID == "doc-0000" {
+				seqs = append(seqs, a.seq)
+			}
+		}
+	}
+	require.Equal(t, []int{1000, 1001}, seqs, "the documents of one id reach the server in the order they were added")
+}
