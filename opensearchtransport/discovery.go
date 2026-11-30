@@ -1669,12 +1669,12 @@ func (tr *Transport) getNodeURL(node nodeInfo, scheme string) *url.URL {
 // placement into them. Jitter avoids thundering herd when many clients
 // start simultaneously.
 //
-// Catalog entry lifecycle (see indexSlotCache):
+// Catalog entry lifecycle (see indexCache):
 //   - Created lazily by getOrCreate on first request per index.
 //   - Shard data merged by updateFromDiscovery each refresh.
 //   - Stale shard data cleared when an index disappears from
 //     /_cat/shards (shardNodeCount zeroed, shardNodeNames nilled).
-//   - Idle slots (decay counter < 1 for > idleEvictionTTL,
+//   - Idle entries (decay counter < 1 for > idleEvictionTTL,
 //     default 90m) are evicted entirely.
 //   - sync.Map compacted when live count falls to 50% of the
 //     high-water mark, reclaiming internal hash table memory.
@@ -1869,7 +1869,7 @@ func (tr *Transport) fetchAndUpdateShardPlacement(ctx context.Context) {
 	}
 
 	// Enrich placement data with routing metadata (routing_num_shards and
-	// number_of_shards) for slotted indexes that don't have it cached yet. This is
+	// number_of_shards) for indexes with a cache entry that don't have it cached yet. This is
 	// a one-time fetch per index from _cluster/state/metadata. Both values
 	// are needed for murmur3 shard-exact routing; number_of_shards from
 	// metadata is the authoritative shard count (the _cat/shards-derived
@@ -1888,7 +1888,7 @@ func (tr *Transport) fetchAndUpdateShardPlacement(ctx context.Context) {
 		activeNodeCount = len(pool.URLs())
 	}
 
-	// Walk the router's policy tree and update any index slot caches.
+	// Walk the router's policy tree and update any index caches.
 	updateShardPlacementTree(tr.router, shardPlacement, activeNodeCount)
 
 	// Shard placement is now fresh -- clear needsCatUpdate on all connections
@@ -2159,14 +2159,14 @@ func (tr *Transport) getShardPlacement(ctx context.Context) (map[string]*indexSh
 
 // fetchRoutingNumShards fetches routing metadata (routing_num_shards,
 // number_of_shards and routing_partition_size) from the cluster state for
-// slotted indexes that don't have it cached yet. This is a one-time fetch per
+// indexes with a cache entry that don't have it cached yet. This is a one-time fetch per
 // index --once populated, the values are stored in the indexShardMap and
 // persist across subsequent discovery cycles.
 //
-// Indexes without a slot in any of the router's caches are skipped:
-// updateFromDiscovery keeps placement only in existing slots, so their metadata
-// would be dropped and fetched again every cycle. See indexSlotCache.register
-// for how an index gets a slot.
+// Indexes without an entry in any of the router's caches are skipped:
+// updateFromDiscovery keeps placement only in existing entries, so their metadata
+// would be dropped and fetched again every cycle. See indexCache.register
+// for how an index gets an entry.
 //
 // These values are needed for murmur3 shard-exact routing:
 //
@@ -2201,19 +2201,19 @@ func (tr *Transport) fetchRoutingNumShards(ctx context.Context, shardPlacement m
 	var needFetch []string
 	for indexName := range shardPlacement {
 		var cached *indexShardMap
-		slotted := false
+		hasEntry := false
 		for _, cache := range caches {
-			slot := cache.slotFor(indexName)
-			if slot == nil {
+			entry := cache.entryFor(indexName)
+			if entry == nil {
 				continue
 			}
-			slotted = true
-			if sm := slot.shardMap.Load(); sm != nil && sm.RoutingNumShards != 0 {
+			hasEntry = true
+			if sm := entry.shardMap.Load(); sm != nil && sm.RoutingNumShards != 0 {
 				cached = sm
 				break
 			}
 		}
-		if !slotted {
+		if !hasEntry {
 			continue
 		}
 

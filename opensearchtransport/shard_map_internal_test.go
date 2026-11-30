@@ -23,7 +23,7 @@ import (
 // shardMapTransport builds a transport with a router, whose connection pool
 // holds conns.
 func shardMapTransport(conns ...*Connection) (*Transport, *IndexRouter) {
-	r := newIndexRouter(indexSlotCacheConfig{})
+	r := newIndexRouter(indexCacheConfig{})
 	tr := &Transport{router: NewRouter(r)}
 	tr.mu.connectionPool = testPool(conns)
 
@@ -117,28 +117,28 @@ func TestTransportShardMapRegistersIndex(t *testing.T) {
 	_, ok := tr.ShardMap("idx")
 	require.False(t, ok, "the shard map is unknown until discovery fetches it")
 
-	slot := r.cache.slotFor("idx")
-	require.NotNil(t, slot, "the lookup must register the index so discovery fetches its shard map")
-	require.InDelta(t, 0.0, slot.requestDecay.load(), 1e-9, "a lookup is not a request")
-	require.EqualValues(t, r.cache.minFanOut, slot.fanOut.Load(), "a lookup must not change fan-out")
+	entry := r.cache.entryFor("idx")
+	require.NotNil(t, entry, "the lookup must register the index so discovery fetches its shard map")
+	require.InDelta(t, 0.0, entry.requestDecay.load(), 1e-9, "a lookup is not a request")
+	require.EqualValues(t, r.cache.minFanOut, entry.fanOut.Load(), "a lookup must not change fan-out")
 
-	// Discovery stores the fetched shard map on the slot the lookup registered.
-	slot.shardMap.Store(&indexShardMap{NumberOfPrimaryShards: 32, RoutingNumShards: 1024})
+	// Discovery stores the fetched shard map on the entry the lookup registered.
+	entry.shardMap.Store(&indexShardMap{NumberOfPrimaryShards: 32, RoutingNumShards: 1024})
 
 	m, ok := tr.ShardMap("idx")
 	require.True(t, ok)
 	require.Equal(t, ShardMap{RoutingNumShards: 1024, PrimaryShards: 32}, m)
 }
 
-func TestIndexSlotCacheRegisterClearsIdle(t *testing.T) {
+func TestIndexCacheRegisterClearsIdle(t *testing.T) {
 	t.Parallel()
 
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
-	slot := cache.register("idx")
-	slot.idleSince.Store(12345)
+	cache := newIndexCache(indexCacheConfig{})
+	entry := cache.register("idx")
+	entry.idleSince.Store(12345)
 
-	require.Same(t, slot, cache.register("idx"))
-	require.Zero(t, slot.idleSince.Load(), "register marks the slot active so idle eviction spares it")
+	require.Same(t, entry, cache.register("idx"))
+	require.Zero(t, entry.idleSince.Load(), "register marks the entry active so idle eviction spares it")
 }
 
 func TestShardMapShard(t *testing.T) {
@@ -270,9 +270,9 @@ func TestTransportLookupShardFollowsAMovedShard(t *testing.T) {
 	shard := m.Shard(key)
 
 	tr, r := shardMapTransport(routableConn(t, "n1", time.Millisecond), routableConn(t, "n2", time.Millisecond))
-	slot := r.cache.getOrCreate("idx")
+	entry := r.cache.getOrCreate("idx")
 	place := func(primary string) {
-		slot.shardMap.Store(&indexShardMap{
+		entry.shardMap.Store(&indexShardMap{
 			NumberOfPrimaryShards: m.PrimaryShards,
 			RoutingNumShards:      m.RoutingNumShards,
 			Shards:                map[int]*shardNodes{shard: {Primary: primary}},
@@ -550,7 +550,7 @@ func TestTransportShardMapUnavailable(t *testing.T) {
 	t.Parallel()
 
 	withRouter := func(features discoveryFeatures) *Transport {
-		return &Transport{router: NewRouter(newIndexRouter(indexSlotCacheConfig{})), discoveryFeatures: features}
+		return &Transport{router: NewRouter(newIndexRouter(indexCacheConfig{})), discoveryFeatures: features}
 	}
 
 	tests := []struct {
@@ -747,15 +747,15 @@ func TestWithWriteNode(t *testing.T) {
 func TestMergeShardMapMovesTheGenerationWithTheGeometry(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
+	entry := &indexEntry{clock: realClock{}}
 	merge := func(primaries, routing int, primary string) uint64 {
-		slot.mergeShardMap(&indexShardPlacement{
+		entry.mergeShardMap(&indexShardPlacement{
 			NumberOfPrimaryShards: primaries,
 			RoutingNumShards:      routing,
 			ShardToNodes:          map[int]*shardNodes{0: {Primary: primary}},
 		})
 
-		return slot.shardMap.Load().Generation
+		return entry.shardMap.Load().Generation
 	}
 
 	first := merge(5, 640, "n1")
@@ -776,8 +776,8 @@ func TestTransportLookupShardReportsTheGeneration(t *testing.T) {
 	t.Parallel()
 
 	tr, r := shardMapTransport(routableConn(t, "n1", time.Millisecond))
-	slot := r.cache.getOrCreate("idx")
-	slot.mergeShardMap(&indexShardPlacement{
+	entry := r.cache.getOrCreate("idx")
+	entry.mergeShardMap(&indexShardPlacement{
 		NumberOfPrimaryShards: 5,
 		RoutingNumShards:      640,
 		ShardToNodes:          map[int]*shardNodes{0: {Primary: "n1"}},
@@ -786,7 +786,7 @@ func TestTransportLookupShardReportsTheGeneration(t *testing.T) {
 	target, ok := lookupPrimary(tr)
 	require.True(t, ok)
 	require.NotZero(t, target.Generation)
-	require.Equal(t, slot.shardMap.Load().Generation, target.Generation)
+	require.Equal(t, entry.shardMap.Load().Generation, target.Generation)
 }
 
 // lookupPrimary returns the first copy LookupShard lists for "doc-1" in index

@@ -153,9 +153,9 @@ func TestRoutingListTieFavorsCoverage(t *testing.T) {
 			counts := make([]int, len(conns))
 			for range draws {
 				scores := acquireFloats(len(conns))
-				// No shard placement on the slot: every node costs costUnknown,
+				// No shard placement on the entry: every node costs costUnknown,
 				// so the score is RTT bucket plus extraCost.
-				best := connScoreSelect(conns, &indexSlot{clock: realClock{}}, nil, &shardCostForReads, "", false,
+				best := connScoreSelect(conns, &indexEntry{clock: realClock{}}, nil, &shardCostForReads, "", false,
 					scores.Slice(), nil, tt.extra, tt.totalShards, nil)
 				scores.Release()
 				for i, c := range conns {

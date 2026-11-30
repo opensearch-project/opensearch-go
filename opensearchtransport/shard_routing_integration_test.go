@@ -352,8 +352,8 @@ func TestShardExactRouting_FullPipeline_Integration(t *testing.T) {
 	}
 
 	// --- Warm the router cache for this index ---
-	// The router cache creates index slots lazily (on first request).
-	// We need the slot to exist before DiscoverNodes so that
+	// The router cache creates index entries lazily (on first request).
+	// We need the entry to exist before DiscoverNodes so that
 	// fetchAndUpdateShardPlacement can populate its shardMap.
 	warmPath, _ := ospath.SearchPath{Indices: []string{index}}.Build()
 	warmReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
@@ -371,7 +371,7 @@ func TestShardExactRouting_FullPipeline_Integration(t *testing.T) {
 
 	// Wait for the shard map to be fully populated for this index.
 	cache := findRouterCache(transport.router.(Policy))
-	require.NotNil(t, cache, "router has no indexSlotCache")
+	require.NotNil(t, cache, "router has no indexCache")
 
 	requireMinConnsObs(t, transport, &obs.readinessObserver, ctx, 2, selectorShardMapReady(cache, index, numShards))
 

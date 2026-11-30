@@ -142,17 +142,17 @@ transport.Request(req)
 
 ### Component Map
 
-| Component            | Responsibility                                                                             |
-| -------------------- | ------------------------------------------------------------------------------------------ |
-| **Router**           | Top-level coordinator. Tries policies in sequence, returns the first `NextHop`.            |
-| **Policy Chain**     | Chain-of-responsibility pattern. Policies return a connection or pass through.             |
-| **MuxPolicy**        | Zero-allocation trie matching ~124 URL patterns to 11 route categories.                    |
-| **poolRouter**       | Wraps a role policy with per-index connection scoring (rendezvous hash + scoring formula). |
-| **RolePolicy**       | Maintains a connection pool filtered by node roles (data, ingest, search, etc.).           |
-| **Connection Pool**  | Three-partition structure: active, standby, dead. Weighted round-robin selection.          |
-| **Index Slot Cache** | Per-index routing state: shard placement, fan-out, scoring history.                        |
-| **RTT Ring Buffer**  | Per-connection rolling median of health-check RTTs, quantized to power-of-2 buckets.       |
-| **AIMD Controller**  | Per-connection, per-thread-pool congestion window driven by server stats.                  |
+| Component           | Responsibility                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| **Router**          | Top-level coordinator. Tries policies in sequence, returns the first `NextHop`.            |
+| **Policy Chain**    | Chain-of-responsibility pattern. Policies return a connection or pass through.             |
+| **MuxPolicy**       | Zero-allocation trie matching ~124 URL patterns to 11 route categories.                    |
+| **poolRouter**      | Wraps a role policy with per-index connection scoring (rendezvous hash + scoring formula). |
+| **RolePolicy**      | Maintains a connection pool filtered by node roles (data, ingest, search, etc.).           |
+| **Connection Pool** | Three-partition structure: active, standby, dead. Weighted round-robin selection.          |
+| **Index Cache**     | Per-index routing state: shard placement, fan-out, scoring history.                        |
+| **RTT Ring Buffer** | Per-connection rolling median of health-check RTTs, quantized to power-of-2 buckets.       |
+| **AIMD Controller** | Per-connection, per-thread-pool congestion window driven by server stats.                  |
 
 For how node roles are discovered and how role-based selection works, see [transport-node_discovery_and_roles.md](transport-node_discovery_and_roles.md).
 
@@ -262,11 +262,11 @@ Activated when the URL contains an index but no document ID (e.g., `POST /orders
                 │
                 ▼
     ┌──────────────────────────────────────────────────────┐
-    │  1. SLOT LOOKUP                                      │
-    │     slot = indexSlotCache.getOrCreate("orders")      │
-    │     slot.requestDecay += 1.0                         │
-    │     K = effectiveFanOut(slot)                        │
-    │     shardNodes = slot.shardNodeNames                 │
+    │  1. ENTRY LOOKUP                                     │
+    │     entry = indexCache.getOrCreate("orders")         │
+    │     entry.requestDecay += 1.0                        │
+    │     K = effectiveFanOut(entry)                       │
+    │     shardNodes = entry.shardNodeNames                │
     └──────────────┬───────────────────────────────────────┘
                    │
                    ▼
@@ -283,14 +283,14 @@ Activated when the URL contains an index but no document ID (e.g., `POST /orders
     ┌──────────────────────────────────────────────────────┐
     │  3. SCORE (K candidates)                             │
     │     For each candidate in fan-out set:               │
-    │       shardInfo = slot.shardNodeInfo(candidate)      │
+    │       shardInfo = entry.shardNodeInfo(candidate)     │
     │       score = rttBucket × (inFlight+1)/cwnd          │
     │             × shardCost(shardInfo, operation)        │
     │     Return lowest-scoring node                       │
     └──────────────────────────────────────────────────────┘
 ```
 
-The index slot provides per-index state: shard placement, fan-out sizing, and request volume tracking. The rendezvous hash ensures that the same index consistently maps to the same candidate set (maximizing page-cache hits), while the scoring formula dynamically balances load within that set. Fan-out grows with request volume and contracts when traffic subsides.
+The index entry provides per-index state: shard placement, fan-out sizing, and request volume tracking. The rendezvous hash ensures that the same index consistently maps to the same candidate set (maximizing page-cache hits), while the scoring formula dynamically balances load within that set. Fan-out grows with request volume and contracts when traffic subsides.
 
 If the request also contains a `?routing=` parameter, the index path first attempts shard-exact routing (same murmur3 path as the document router). It falls back to rendezvous hashing only if the shard map lookup fails.
 
@@ -347,7 +347,7 @@ For example, with near nodes at bucket 8, far nodes at bucket 12 and a write poo
 | Selection          | Lowest score            | Lowest score           | Lowest of the three drawn           |
 | Shard cost         | Primary vs replica      | Primary vs replica     | costUnknown (uniform)               |
 | Load signal        | Client in-flight, cwnd  | Client in-flight, cwnd | Client in-flight, cwnd, coord. rate |
-| Index slot         | Shared with index path  | Created per-index      | None                                |
+| Index entry        | Shared with index path  | Created per-index      | None                                |
 | Page cache benefit | Maximum (exact shard)   | High (shard-host bias) | None                                |
 
 ### Shared Connections Across Policies
@@ -641,12 +641,12 @@ At sustained load across multiple RTT tiers, the congestion-window scoring produ
 
 ## 5. Per-Index Affinity and Fan-Out
 
-### Index Slot Cache
+### Index Cache
 
-Each index gets its own _slot_ in the affinity cache. Slots are independent -- one index's routing never interferes with another's.
+Each index gets its own _entry_ in the affinity cache. Entries are independent -- one index's routing never interferes with another's.
 
 ```
-indexSlotCache
+indexCache
 ┌───────────────────────────────────────────────────────────────┐
 │                                                               │
 │  "orders"         (2P/1R → 4 of 6 nodes have shards)          │
@@ -667,10 +667,10 @@ indexSlotCache
 └───────────────────────────────────────────────────────────────┘
 ```
 
-Each slot tracks shard placement, fan-out state, and request volume:
+Each entry tracks shard placement, fan-out state, and request volume:
 
 ```
-    indexSlot for "orders"
+    indexEntry for "orders"
     ┌────────────────────────────────────────────────────────────────────┐
     │                                                                    │
     │  shardNodeNames ─────────────────────────────────── Who has data?  │
@@ -690,18 +690,18 @@ Each slot tracks shard placement, fan-out state, and request volume:
     └────────────────────────────────────────────────────────────────────┘
 ```
 
-When a request arrives for an index, the routing pipeline interacts with the index slot at three points:
+When a request arrives for an index, the routing pipeline interacts with the index entry at three points:
 
 ```
     Request: POST /orders/_search
                     │
                     ▼
     ┌────────────────────────────────────────┐
-    │  1. SLOT LOOKUP                        │
-    │     slot = cache.getOrCreate("orders") │
-    │     slot.requestDecay += 1.0           │  ◄── volume tracking
-    │     K = effectiveFanOut(slot)          │  ◄── how many candidates?
-    │     shardNodes = slot.shardNodeNames   │  ◄── who has shard data?
+    │  1. ENTRY LOOKUP                       │
+    │     entry = cache.getOrCreate("orders")│
+    │     entry.requestDecay += 1.0          │  ◄── volume tracking
+    │     K = effectiveFanOut(entry)         │  ◄── how many candidates?
+    │     shardNodes = entry.shardNodeNames  │  ◄── who has shard data?
     └──────────────┬─────────────────────────┘
                    │
                    ▼
@@ -715,7 +715,7 @@ When a request arrives for an index, the routing pipeline interacts with the ind
     ┌──────────────────────────────────────┐
     │  3. SCORING                          │
     │     for each candidate:              │
-    │       info = slot.shardNodeInfo(     │
+    │       info = entry.shardNodeInfo(    │
     │         candidate.Name)              │  ◄── primary/replica counts
     │       cwnd = candidate.loadCwnd(     │
     │         poolName)                    │  ◄── congestion window
@@ -854,7 +854,7 @@ Fan-out adapts over time as traffic patterns change:
     t2: Peak traffic. Fan-out hits maxFanOut ceiling (32). Clamped.
     t3: Traffic subsides. Counter decays, rateFanOut shrinks. Fan-out contracts.
     t4: Idle. Counter < 1.0. Fan-out returns to shard floor (5).
-        If idle > 90 min, the slot is evicted entirely.
+        If idle > 90 min, the entry is evicted entirely.
 ```
 
 ---
@@ -1636,7 +1636,7 @@ The bandwidth reduction is proportional to response size. Bulk write payloads (5
 
 | Component               | Size       | Notes                                       |
 | ----------------------- | ---------- | ------------------------------------------- |
-| Per-index slot          | ~200-500 B | Name, fan-out, shard map, hash cache        |
+| Per-index entry         | ~200-500 B | Name, fan-out, shard map, hash cache        |
 | Per-connection overhead | ~120-300 B | RTT ring, pool registry, in-flight counters |
 
 | Cluster  | Nodes | Indexes | Total Client RAM |
@@ -2001,15 +2001,15 @@ Request routing reduces the fraction of requests that require coordinator proxyi
 
 ### Router Options
 
-`NewDefaultRouter()` accepts functional options for tuning fan-out and index slot behavior:
+`NewDefaultRouter()` accepts functional options for tuning fan-out and index cache behavior:
 
 ```go
 router, err := opensearchtransport.NewDefaultRouter(
-    opensearchtransport.WithMinFanOut(3),                    // Minimum nodes per index slot
-    opensearchtransport.WithMaxFanOut(10),                   // Maximum nodes per index slot
+    opensearchtransport.WithMinFanOut(3),                    // Minimum nodes per index entry
+    opensearchtransport.WithMaxFanOut(10),                   // Maximum nodes per index entry
     opensearchtransport.WithDecayFactor(0.999),              // Decay factor for fan-out counters
     opensearchtransport.WithFanOutPerRequest(500),           // Decay-counter-to-fan-out divisor
-    opensearchtransport.WithIdleEvictionTTL(90*time.Minute), // Idle index slot TTL
+    opensearchtransport.WithIdleEvictionTTL(90*time.Minute), // Idle index entry TTL
     opensearchtransport.WithIndexFanOut(map[string]int{      // Per-index fan-out overrides
         "hot-index": 8,
         "small-index": 2,
@@ -2022,11 +2022,11 @@ if err != nil {
 
 | Option                                    | Default | Description                                                                                      |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
-| `WithMinFanOut(min)`                      | 1       | Minimum nodes in an index slot. Floor for fan-out.                                               |
-| `WithMaxFanOut(max)`                      | 32      | Maximum nodes in an index slot. Caps pathologically sharded indexes.                             |
+| `WithMinFanOut(min)`                      | 1       | Minimum nodes in an index entry. Floor for fan-out.                                              |
+| `WithMaxFanOut(max)`                      | 32      | Maximum nodes in an index entry. Caps pathologically sharded indexes.                            |
 | `WithDecayFactor(decay)`                  | 0.999   | Fan-out counter decay factor. Must be in (0, 1). Higher = longer memory.                         |
 | `WithFanOutPerRequest(count)`             | 500     | Decay counter value that maps to +1 fan-out node.                                                |
-| `WithIdleEvictionTTL(ttl)`                | 90 min  | How long an idle index slot persists before eviction.                                            |
+| `WithIdleEvictionTTL(ttl)`                | 90 min  | How long an idle index entry persists before eviction.                                           |
 | `WithIndexFanOut(overrides)`              | nil     | Per-index fan-out overrides. Bypasses dynamic calculation.                                       |
 | `WithShardExactRouting(bool)`             | true    | Enable/disable murmur3 shard-exact routing. Env var overrides.                                   |
 | `WithShardCosts(spec)`                    | --      | Override shard cost multipliers. Env var overrides. See format below.                            |

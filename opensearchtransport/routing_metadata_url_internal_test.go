@@ -311,7 +311,7 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 			requested = append(requested, batch...)
 			return &http.Response{StatusCode: http.StatusOK, Body: routingMetadataBody(t, batch)}, nil
 		}))
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
 	tr.router = NewRouter(wrapWithRouter(NewNullPolicy(), cache, &shardCostForReads, poolSearch, nil))
 	tr.seedFallbackPool = testPool([]*Connection{conn})
 	for _, index := range indexes {
@@ -328,7 +328,7 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 			got, known := tr.ShardMap(index)
 			require.True(t, known, "routing metadata must reach the shard cache for %q", index)
 			require.Equal(t, ShardMap{RoutingNumShards: 640, PrimaryShards: 5, RoutingPartitionSize: 2}, got)
-			require.Equal(t, ReplicationSegment, cache.slotFor(index).shardMap.Load().Replication)
+			require.Equal(t, ReplicationSegment, cache.entryFor(index).shardMap.Load().Replication)
 		}
 	}
 
@@ -337,24 +337,24 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 }
 
 // Discovery fetches routing metadata only for indexes the client has a cache
-// slot for. The refresh keeps metadata only in existing slots, so fetching an
+// entry for. The refresh keeps metadata only in existing entries, so fetching an
 // index without one would discard the result and fetch it again every cycle. A
-// client that only searches wildcard patterns has no slot for any concrete
+// client that only searches wildcard patterns has no entry for any concrete
 // index, so it fetches nothing. A router composed of several policies can hold
-// several caches, and a slot in any of them counts.
-func TestRoutingMetadataSkipsIndexesWithoutASlot(t *testing.T) {
+// several caches, and an entry in any of them counts.
+func TestRoutingMetadataSkipsIndexesWithoutAnEntry(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name        string
-		slotted     [][]string // indexes slotted in each of the router's caches
+		cached      [][]string // indexes with an entry in each of the router's caches
 		wantFetched []string
 	}{
-		{name: "no slots", slotted: [][]string{nil}},
-		{name: "pattern-only client", slotted: [][]string{{"logs-*"}}},
-		{name: "one index in use", slotted: [][]string{{"used"}}, wantFetched: []string{"used"}},
-		{name: "index in use by the second cache", slotted: [][]string{{"logs-*"}, {"used"}}, wantFetched: []string{"used"}},
-		{name: "index in use by both caches", slotted: [][]string{{"used"}, {"used"}}, wantFetched: []string{"used"}},
+		{name: "no entries", cached: [][]string{nil}},
+		{name: "pattern-only client", cached: [][]string{{"logs-*"}}},
+		{name: "one index in use", cached: [][]string{{"used"}}, wantFetched: []string{"used"}},
+		{name: "index in use by the second cache", cached: [][]string{{"logs-*"}, {"used"}}, wantFetched: []string{"used"}},
+		{name: "index in use by both caches", cached: [][]string{{"used"}, {"used"}}, wantFetched: []string{"used"}},
 	}
 	shardBody := catShardsBody(t, []string{"used", "unused-1", "unused-2"})
 	for _, tt := range tests {
@@ -372,10 +372,10 @@ func TestRoutingMetadataSkipsIndexesWithoutASlot(t *testing.T) {
 					requested = append(requested, batch...)
 					return &http.Response{StatusCode: http.StatusOK, Body: routingMetadataBody(t, batch)}, nil
 				}))
-			caches := make([]*indexSlotCache, 0, len(tt.slotted))
-			policies := make([]Policy, 0, len(tt.slotted))
-			for _, names := range tt.slotted {
-				cache := newIndexSlotCache(indexSlotCacheConfig{})
+			caches := make([]*indexCache, 0, len(tt.cached))
+			policies := make([]Policy, 0, len(tt.cached))
+			for _, names := range tt.cached {
+				cache := newIndexCache(indexCacheConfig{})
 				for _, name := range names {
 					cache.getOrCreate(name)
 				}
@@ -389,11 +389,11 @@ func TestRoutingMetadataSkipsIndexesWithoutASlot(t *testing.T) {
 				tr.fetchAndUpdateShardPlacement(t.Context())
 			}
 
-			require.ElementsMatch(t, tt.wantFetched, requested, "each slotted index is fetched once; others never")
+			require.ElementsMatch(t, tt.wantFetched, requested, "each indexed entry is fetched once; others never")
 			for i, cache := range caches {
 				for _, name := range tt.wantFetched {
-					if slot := cache.slotFor(name); slot != nil {
-						require.NotNil(t, slot.shardMap.Load(), "cache %d must receive the shard map for %q", i, name)
+					if entry := cache.entryFor(name); entry != nil {
+						require.NotNil(t, entry.shardMap.Load(), "cache %d must receive the shard map for %q", i, name)
 					}
 				}
 			}

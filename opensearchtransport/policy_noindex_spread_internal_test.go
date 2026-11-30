@@ -27,7 +27,7 @@ type noIndexEvaluator interface {
 func newNoIndexPoolRouter(t *testing.T, conns []*Connection) noIndexEvaluator {
 	t.Helper()
 	inner := &mockPolicy{hop: NextHop{Conn: conns[0]}, enabled: true}
-	r := wrapWithRouter(inner, testIndexSlotCache(), &shardCostForWrites, poolWrite, nil).(*poolRouter)
+	r := wrapWithRouter(inner, testIndexCache(), &shardCostForWrites, poolWrite, nil).(*poolRouter)
 	sorted := append([]*Connection(nil), conns...)
 	sortConnectionsByRTT(sorted)
 	r.mu.sortedConns = sorted
@@ -37,7 +37,7 @@ func newNoIndexPoolRouter(t *testing.T, conns []*Connection) noIndexEvaluator {
 // newNoIndexIndexRouter builds a standalone IndexRouter over conns.
 func newNoIndexIndexRouter(t *testing.T, conns []*Connection) noIndexEvaluator {
 	t.Helper()
-	r := newIndexRouter(indexSlotCacheConfig{minFanOut: 1, maxFanOut: 32, fanOutPerReq: defaultFanOutPerRequest})
+	r := newIndexRouter(indexCacheConfig{minFanOut: 1, maxFanOut: 32, fanOutPerReq: defaultFanOutPerRequest})
 	r.shardCosts = &shardCostForWrites
 	r.poolName = poolWrite
 	require.NoError(t, r.DiscoveryUpdate(conns, nil, nil))
