@@ -341,6 +341,9 @@ func (bi *bulkIndexer) Stats() BulkIndexerStats {
 func (bi *bulkIndexer) init(ctx context.Context) {
 	bi.queue = make(chan BulkIndexerItem, bi.config.NumWorkers)
 
+	// Add the workers before starting them: with a cancelled ctx a worker
+	// returns, and calls wg.Done, as soon as it starts.
+	bi.wg.Add(bi.config.NumWorkers)
 	for i := 1; i <= bi.config.NumWorkers; i++ {
 		w := worker{
 			id:  i,
@@ -351,7 +354,6 @@ func (bi *bulkIndexer) init(ctx context.Context) {
 		w.run(ctx)
 		bi.workers = append(bi.workers, &w)
 	}
-	bi.wg.Add(bi.config.NumWorkers)
 
 	bi.ticker = time.NewTicker(bi.config.FlushInterval)
 

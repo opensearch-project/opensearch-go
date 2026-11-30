@@ -2,6 +2,12 @@
 
 Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
+## [Unreleased]
+
+### Fixed
+
+- Fix `NewBulkIndexer` panicking with `sync: negative WaitGroup counter` when `BulkIndexerConfig.Context` is already cancelled and `NumWorkers` is more than 1. The workers were started before they were added to the WaitGroup, so a worker that saw the cancelled context could call `Done` first ([#1392](https://github.com/opensearch-project/opensearch-go/issues/1392))
+
 ## [4.8.2]
 
 ### Fixed

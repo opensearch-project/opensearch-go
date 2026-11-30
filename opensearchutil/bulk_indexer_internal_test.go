@@ -571,6 +571,25 @@ func TestBulkIndexerContext(t *testing.T) {
 	}
 }
 
+// A construction context that is already cancelled makes the workers return
+// straight away. They must not call wg.Done before init has added them to the
+// WaitGroup, or the counter goes negative and the process panics (#1392).
+func TestBulkIndexerCancelledConstructionContext(t *testing.T) {
+	client, err := opensearchapi.NewClient(opensearchapi.Config{Client: opensearch.Config{Transport: &mockTransport{}}})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// The panic depends on goroutine scheduling, so try enough times for the
+	// workers to win the race at least once.
+	for range 50 {
+		bi, err := NewBulkIndexer(BulkIndexerConfig{Client: client, Context: ctx, NumWorkers: 8})
+		require.NoError(t, err)
+		require.NoError(t, bi.Close(t.Context()))
+	}
+}
+
 func TestBulkIndexerCallbacks(t *testing.T) {
 	tests := []struct {
 		name string
