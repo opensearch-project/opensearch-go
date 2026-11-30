@@ -737,9 +737,8 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 		s.sealIfFull(ss.open)
 	}
 
-	// The slot this request freed goes first to a buffer already queued for it. This
-	// must come before sealFullest, which counts a slot as free only once pump has
-	// sent every queued buffer that can take one.
+	// The slot this request freed goes first to a buffer already queued for it, so
+	// pump runs before sealFullest; see sealFullest.
 	s.pump()
 
 	// If Add is still waiting for memory this request did not free enough, send the
