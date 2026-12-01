@@ -14,6 +14,9 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- Fix `BulkIndexer` requests shrinking while `Add` waits for memory under `MaxMemoryBytes` and a node has every request out that it allows. When a request was answered, the bulk client sealed the fullest open buffer for the freed slot before giving that slot to a buffer already queued for the node, so the new buffer queued behind it as a small request, and each answer added one more. Requests stayed small for as long as `Add` kept waiting. The freed slot now goes to the queued buffer first, and an open buffer is sealed early only while a slot is still free for it ([#1394](https://github.com/opensearch-project/opensearch-go/pull/1394))
+- Fix `BulkIndexer` sealing a buffer early for memory that cannot be sent yet, when the bulk client has no shard map for the documents (as with `NoShardRouter`) and a document ID repeats while an earlier request with that ID is out. Such a buffer waits for the earlier request, so sealing it freed no memory and sent it later as a smaller request. A buffer is now sealed early for memory only when it can be sent at once, by the same test of the node's room that decides when a sealed buffer is sent ([#1394](https://github.com/opensearch-project/opensearch-go/pull/1394))
+
 ### Security
 
 ### Dependencies
