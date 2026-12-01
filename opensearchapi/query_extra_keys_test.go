@@ -8,6 +8,7 @@ package opensearchapi_test
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -255,6 +256,57 @@ func TestQueryFieldKeyNamingFixedPropertyFailsMarshal(t *testing.T) {
 			require.NoError(t, err)
 			require.JSONEq(t, tt.want, string(got))
 		})
+	}
+}
+
+// A terms query with no Fields marshals as its fixed options alone, and a value
+// that cannot be encoded fails the marshal instead of producing invalid JSON.
+func TestQueryTermsMarshal(t *testing.T) {
+	t.Parallel()
+
+	boost := float32(2)
+	infBoost := float32(math.Inf(1))
+	tests := []struct {
+		name    string
+		terms   opensearchapi.CommonQueryDSLTermsQuery
+		want    string
+		wantErr string
+	}{
+		{name: "no fields", terms: opensearchapi.CommonQueryDSLTermsQuery{Boost: &boost}, want: `{"boost":2}`},
+		{name: "fixed option cannot be encoded", terms: opensearchapi.CommonQueryDSLTermsQuery{Boost: &infBoost}, wantErr: "+Inf"},
+		{
+			name: "field value cannot be encoded",
+			terms: opensearchapi.CommonQueryDSLTermsQuery{Fields: map[string]opensearchapi.CommonQueryDSLTermsQueryField{
+				"price": opensearchapi.NewCommonQueryDSLTermsQueryFieldFromArray(
+					[]opensearchapi.FieldValue{opensearchapi.NewFieldValueFromFloat64(math.Inf(1))}),
+			}},
+			wantErr: "+Inf",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := json.Marshal(tt.terms)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.JSONEq(t, tt.want, string(got))
+		})
+	}
+}
+
+// A terms query whose fixed options have the wrong JSON type, or that is not an
+// object, fails to decode.
+func TestQueryTermsDecodeError(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{`{"boost":"high","user":["a"]}`, `["user"]`} {
+		var terms opensearchapi.CommonQueryDSLTermsQuery
+		require.Error(t, json.Unmarshal([]byte(body), &terms), "decoding %s", body)
 	}
 }
 

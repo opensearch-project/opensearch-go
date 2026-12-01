@@ -8,6 +8,7 @@ package opensearchapi_test
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -189,6 +190,45 @@ func TestExtraKeysAggTypes(t *testing.T) {
 				require.Contains(t, aggs, "inner_agg")
 				require.NotContains(t, aggs, "DOC_COUNT")
 			})
+
+			t.Run("decode error", func(t *testing.T) {
+				t.Parallel()
+
+				for _, body := range []string{`{"doc_count":"two","inner_agg":` + inner + `}`, `[]`} {
+					require.Error(t, json.Unmarshal([]byte(body), tt.newValue()), "decoding %s", body)
+				}
+			})
+
+			t.Run("sub-aggregation marshal error", func(t *testing.T) {
+				t.Parallel()
+
+				value := math.Inf(1)
+				v := tt.newValue()
+				reflect.ValueOf(v).Elem().FieldByName("Aggregations").Set(reflect.ValueOf(
+					map[string]opensearchapi.CommonAggregationsAggregate{
+						"inner_agg": opensearchapi.NewCommonAggregationsAggregateFromAvg(
+							opensearchapi.CommonAggregationsSingleMetricAggregateBase{Value: &value}),
+					}))
+				_, err := json.Marshal(v)
+				require.ErrorContains(t, err, "+Inf")
+			})
+
+			t.Run("fixed property marshal error", func(t *testing.T) {
+				t.Parallel()
+
+				v := tt.newValue()
+				f, ok := firstFloatField(reflect.ValueOf(v).Elem())
+				if !ok {
+					t.Skipf("%T has no float fixed property", v)
+				}
+				if f.Kind() == reflect.Pointer {
+					f.Set(reflect.New(f.Type().Elem()))
+					f = f.Elem()
+				}
+				f.SetFloat(math.Inf(1))
+				_, err := json.Marshal(v)
+				require.ErrorContains(t, err, "+Inf")
+			})
 		})
 	}
 }
@@ -227,3 +267,26 @@ func TestExtraKeysAggTypesMatchGenerated(t *testing.T) {
 }
 
 func newOf[T any]() any { return new(T) }
+
+// firstFloatField returns the first float or *float field of struct value v,
+// following embedded structs, so a test can make the fixed properties fail to
+// encode.
+func firstFloatField(v reflect.Value) (reflect.Value, bool) {
+	for i := range v.NumField() {
+		f := v.Field(i)
+		ft := f.Type()
+		if v.Type().Field(i).Anonymous && ft.Kind() == reflect.Struct {
+			if got, ok := firstFloatField(f); ok {
+				return got, true
+			}
+			continue
+		}
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Float32 || ft.Kind() == reflect.Float64 {
+			return f, true
+		}
+	}
+	return reflect.Value{}, false
+}
