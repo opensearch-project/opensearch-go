@@ -78,7 +78,7 @@ func TestMultiRoutingSpreadsAcrossTiedNodes(t *testing.T) {
 			}
 
 			inner := &mockPolicy{hop: NextHop{Conn: conns[0]}, enabled: true}
-			cache := testIndexSlotCache()
+			cache := testIndexCache()
 			r := wrapWithRouter(inner, cache, &shardCostForReads, poolSearch, tt.scoreFunc).(*poolRouter)
 			sorted := append([]*Connection(nil), conns...)
 			sortConnectionsByRTT(sorted)

@@ -64,8 +64,8 @@ func TestShardExactCandidates_CorrectNodes(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	connA := newTestConn(t, "nodeA")
 	connB := newTestConn(t, "nodeB")
@@ -84,7 +84,7 @@ func TestShardExactCandidates_CorrectNodes(t *testing.T) {
 	for _, routing := range routingValues {
 		t.Run("routing="+routing, func(t *testing.T) {
 			t.Parallel()
-			buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), slot, routing, "", conns)
+			buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), entry, routing, "", conns)
 			candidates := buf.Slice()
 			defer buf.Release()
 
@@ -124,11 +124,11 @@ func TestShardExactCandidates_CorrectNodes(t *testing.T) {
 func TestShardExactCandidates_EmptyRouting(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(shardMap3())
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(shardMap3())
 	connA := newTestConn(t, "nodeA")
 
-	buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), slot, "", "", []*Connection{connA})
+	buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), entry, "", "", []*Connection{connA})
 	candidates := buf.Slice()
 	defer buf.Release()
 	require.Nil(t, candidates)
@@ -138,13 +138,13 @@ func TestShardExactCandidates_EmptyRouting(t *testing.T) {
 func TestShardExactCandidates_DisabledByFeatureFlag(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(shardMap3())
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(shardMap3())
 	connA := newTestConn(t, "nodeA")
 
 	// With routingSkipShardExact set, shard-exact routing is disabled
 	// even when shard map and routing value are valid.
-	buf, shardNum, _, _ := calcSingleKeyCost(routingSkipShardExact, slot, "test-routing", "", []*Connection{connA})
+	buf, shardNum, _, _ := calcSingleKeyCost(routingSkipShardExact, entry, "test-routing", "", []*Connection{connA})
 	candidates := buf.Slice()
 	defer buf.Release()
 	require.Nil(t, candidates)
@@ -154,11 +154,11 @@ func TestShardExactCandidates_DisabledByFeatureFlag(t *testing.T) {
 func TestShardExactCandidates_NilShardMap(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
+	entry := &indexEntry{clock: realClock{}}
 	// No shardMap stored.
 	connA := newTestConn(t, "nodeA")
 
-	buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), slot, "abc", "", []*Connection{connA})
+	buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), entry, "abc", "", []*Connection{connA})
 	candidates := buf.Slice()
 	defer buf.Release()
 	require.Nil(t, candidates)
@@ -169,8 +169,8 @@ func TestShardExactCandidates_MissingConnection(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	// Only nodeA and nodeB connected; nodeC is missing.
 	connA := newTestConn(t, "nodeA")
@@ -188,7 +188,7 @@ func TestShardExactCandidates_MissingConnection(t *testing.T) {
 	}
 	require.NotEmpty(t, routingForShard1, "could not find a routing value mapping to shard 1")
 
-	buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), slot, routingForShard1, "", conns)
+	buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), entry, routingForShard1, "", conns)
 	candidates := buf.Slice()
 	defer buf.Release()
 	require.Equal(t, 1, shardNum)
@@ -213,8 +213,8 @@ func newShardRoutingE2EFixture(t *testing.T) *shardRoutingE2EFixture {
 	t.Helper()
 
 	sm := shardMap3()
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
-	policy := newIndexRouter(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
+	policy := newIndexRouter(indexCacheConfig{})
 	policy.cache = cache
 
 	connA := newTestConnRTT(t, "nodeA", 1*time.Millisecond)
@@ -224,15 +224,15 @@ func newShardRoutingE2EFixture(t *testing.T) *shardRoutingE2EFixture {
 	require.NoError(t, err)
 
 	// Populate shard map and per-node info.
-	slot := cache.getOrCreate("my-index")
-	slot.shardMap.Store(sm)
+	entry := cache.getOrCreate("my-index")
+	entry.shardMap.Store(sm)
 	nodeInfo := map[string]*shardNodeInfo{
 		"nodeA": {Primaries: 1, Replicas: 1},
 		"nodeB": {Primaries: 1, Replicas: 1},
 		"nodeC": {Primaries: 1, Replicas: 1},
 	}
-	slot.shardNodeNames.Store(&nodeInfo)
-	slot.shardNodeCount.Store(3)
+	entry.shardNodeNames.Store(&nodeInfo)
+	entry.shardNodeCount.Store(3)
 
 	return &shardRoutingE2EFixture{policy: policy, shardMap: sm}
 }
@@ -302,7 +302,7 @@ func TestShardExactRouting_DocIDAsDefaultRouting(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
 
 	// Use DocRouter (not Index) to exercise the doc-level path.
 	docPolicy := newDocRouter(cache, defaultDecayFactor)
@@ -313,15 +313,15 @@ func TestShardExactRouting_DocIDAsDefaultRouting(t *testing.T) {
 	err := docPolicy.DiscoveryUpdate([]*Connection{connA, connB, connC}, nil, nil)
 	require.NoError(t, err)
 
-	slot := cache.getOrCreate("my-index")
-	slot.shardMap.Store(sm)
+	entry := cache.getOrCreate("my-index")
+	entry.shardMap.Store(sm)
 	nodeInfo := map[string]*shardNodeInfo{
 		"nodeA": {Primaries: 1, Replicas: 1},
 		"nodeB": {Primaries: 1, Replicas: 1},
 		"nodeC": {Primaries: 1, Replicas: 1},
 	}
-	slot.shardNodeNames.Store(&nodeInfo)
-	slot.shardNodeCount.Store(3)
+	entry.shardNodeNames.Store(&nodeInfo)
+	entry.shardNodeCount.Store(3)
 
 	// Test several doc IDs WITHOUT ?routing= parameter.
 	// The doc ID becomes the effective routing value.
@@ -359,7 +359,7 @@ func TestShardExactRouting_ExplicitRoutingOverridesDocID(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
 	docPolicy := newDocRouter(cache, defaultDecayFactor)
 
 	connA := newTestConnRTT(t, "nodeA", 1*time.Millisecond)
@@ -368,15 +368,15 @@ func TestShardExactRouting_ExplicitRoutingOverridesDocID(t *testing.T) {
 	err := docPolicy.DiscoveryUpdate([]*Connection{connA, connB, connC}, nil, nil)
 	require.NoError(t, err)
 
-	slot := cache.getOrCreate("my-index")
-	slot.shardMap.Store(sm)
+	entry := cache.getOrCreate("my-index")
+	entry.shardMap.Store(sm)
 	nodeInfo := map[string]*shardNodeInfo{
 		"nodeA": {Primaries: 1, Replicas: 1},
 		"nodeB": {Primaries: 1, Replicas: 1},
 		"nodeC": {Primaries: 1, Replicas: 1},
 	}
-	slot.shardNodeNames.Store(&nodeInfo)
-	slot.shardNodeCount.Store(3)
+	entry.shardNodeNames.Store(&nodeInfo)
+	entry.shardNodeCount.Store(3)
 
 	routing := "tenant:acme"
 	docID := "completely-different-id"
@@ -431,7 +431,7 @@ func TestShardExactRouting_Deterministic(t *testing.T) {
 func TestShardExactRouting_FallbackWhenNoShardMap(t *testing.T) {
 	t.Parallel()
 
-	policy := newIndexRouter(indexSlotCacheConfig{})
+	policy := newIndexRouter(indexCacheConfig{})
 	connA := newTestConnRTT(t, "nodeA", 1*time.Millisecond)
 	err := policy.DiscoveryUpdate([]*Connection{connA}, nil, nil)
 	require.NoError(t, err)
@@ -466,8 +466,8 @@ func TestShardExactRouting_AllShardsReachable(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	connA := newTestConn(t, "nodeA")
 	connB := newTestConn(t, "nodeB")
@@ -477,7 +477,7 @@ func TestShardExactRouting_AllShardsReachable(t *testing.T) {
 	shardsHit := make(map[int]bool)
 	for i := range 200 {
 		routing := fmt.Sprintf("probe-%d", i)
-		buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), slot, routing, "", conns)
+		buf, shardNum, _, _ := calcSingleKeyCost(routingFeatures(0), entry, routing, "", conns)
 		candidates := buf.Slice()
 		require.NotNil(t, candidates)
 		require.GreaterOrEqual(t, shardNum, 0)
@@ -600,8 +600,8 @@ func TestCalcMultiKeyCost_PicksHighestHitNode(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	connA := newTestConn(t, "nodeA")
 	connB := newTestConn(t, "nodeB")
@@ -615,7 +615,7 @@ func TestCalcMultiKeyCost_PicksHighestHitNode(t *testing.T) {
 	routeToShard2 := routingValueForShard(t, sm, 2, "rt2-5")
 
 	routingValue := routeToShard0 + routingValueSeparator + routeToShard2
-	cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), slot, routingValue, conns)
+	cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), entry, routingValue, conns)
 	candidates, extraCost := cBuf.Slice(), ecBuf.Slice()
 	defer cBuf.Release()
 	defer ecBuf.Release()
@@ -629,8 +629,8 @@ func TestCalcMultiKeyCost_AllKeysOnSameShard(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	connA := newTestConn(t, "nodeA")
 	connB := newTestConn(t, "nodeB")
@@ -641,7 +641,7 @@ func TestCalcMultiKeyCost_AllKeysOnSameShard(t *testing.T) {
 	routes := routingValuesForShard(t, sm, 1, "s1pair-9", 2)
 
 	routingValue := routes[0] + routingValueSeparator + routes[1]
-	cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), slot, routingValue, conns)
+	cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), entry, routingValue, conns)
 	candidates, extraCost := cBuf.Slice(), ecBuf.Slice()
 	defer cBuf.Release()
 	defer ecBuf.Release()
@@ -660,8 +660,8 @@ func TestCalcMultiKeyCost_ExtraCostReflectsRemoteHops(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap3()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	connA := newTestConn(t, "nodeA")
 	connB := newTestConn(t, "nodeB")
@@ -676,7 +676,7 @@ func TestCalcMultiKeyCost_ExtraCostReflectsRemoteHops(t *testing.T) {
 	routeToShard2 := routingValueForShard(t, sm, 2, "rt2-5")
 
 	routingValue := routeToShard0 + routingValueSeparator + routeToShard2
-	cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), slot, routingValue, conns)
+	cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), entry, routingValue, conns)
 	candidates, extraCost := cBuf.Slice(), ecBuf.Slice()
 	defer cBuf.Release()
 	defer ecBuf.Release()
@@ -693,11 +693,11 @@ func TestCalcMultiKeyCost_ExtraCostReflectsRemoteHops(t *testing.T) {
 func TestCalcMultiKeyCost_DisabledByFeatureFlag(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(shardMap3())
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(shardMap3())
 	connA := newTestConn(t, "nodeA")
 
-	candidates, extraCost, _, _ := calcMultiKeyCost(routingSkipShardExact, slot, "a,b", []*Connection{connA})
+	candidates, extraCost, _, _ := calcMultiKeyCost(routingSkipShardExact, entry, "a,b", []*Connection{connA})
 	require.Nil(t, candidates.Slice())
 	require.Nil(t, extraCost.Slice())
 }
@@ -705,10 +705,10 @@ func TestCalcMultiKeyCost_DisabledByFeatureFlag(t *testing.T) {
 func TestCalcMultiKeyCost_NilShardMap(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
+	entry := &indexEntry{clock: realClock{}}
 	connA := newTestConn(t, "nodeA")
 
-	candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), slot, "a,b", []*Connection{connA})
+	candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), entry, "a,b", []*Connection{connA})
 	require.Nil(t, candidates.Slice())
 	require.Nil(t, extraCost.Slice())
 }
@@ -716,11 +716,11 @@ func TestCalcMultiKeyCost_NilShardMap(t *testing.T) {
 func TestCalcMultiKeyCost_EmptyRoutingValue(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(shardMap3())
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(shardMap3())
 	connA := newTestConn(t, "nodeA")
 
-	candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), slot, "", []*Connection{connA})
+	candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), entry, "", []*Connection{connA})
 	require.Nil(t, candidates.Slice())
 	require.Nil(t, extraCost.Slice())
 }
@@ -781,8 +781,8 @@ func TestCalcMultiKeyCost_HighReplicaCount(t *testing.T) {
 	t.Parallel()
 
 	sm := shardMap5x6()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	conns := make([]*Connection, 8)
 	for i := range conns {
@@ -864,14 +864,14 @@ func TestCalcMultiKeyCost_HighReplicaCount(t *testing.T) {
 			}
 
 			if len(parts) == 0 {
-				candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), slot, "", conns)
+				candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), entry, "", conns)
 				require.Nil(t, candidates.Slice())
 				require.Nil(t, extraCost.Slice())
 				return
 			}
 
 			routingValue := strings.Join(parts, routingValueSeparator)
-			cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), slot, routingValue, conns)
+			cBuf, ecBuf, _, _ := calcMultiKeyCost(routingFeatures(0), entry, routingValue, conns)
 			candidates, extraCost := cBuf.Slice(), ecBuf.Slice()
 			defer cBuf.Release()
 			defer ecBuf.Release()

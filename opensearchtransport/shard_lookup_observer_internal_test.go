@@ -166,7 +166,7 @@ func TestRouteEventReportsWhyShardExactRoutingMissed(t *testing.T) {
 		name      string
 		index     string
 		query     string
-		slot      *indexSlot
+		entry     *indexEntry
 		wantErr   error
 		wantExact bool
 	}{
@@ -175,17 +175,17 @@ func TestRouteEventReportsWhyShardExactRoutingMissed(t *testing.T) {
 		{name: "no shard map", index: "no-map", query: "routing=" + routing, wantErr: ErrShardMapUnknown},
 		{
 			name: "no connection hosts the shard", index: "ghost", query: "routing=" + routing,
-			slot:    partitionedSlot(3, 0, hosted("nodeZ", 0, 1, 2)),
+			entry:   partitionedEntry(3, 0, hosted("nodeZ", 0, 1, 2)),
 			wantErr: ErrShardNoNode,
 		},
 		{
 			name: "no connection hosts a partitioned index's shards", index: "ghost-partitioned", query: "routing=" + routing,
-			slot:    partitionedSlot(partitionedPrimaryShards, partitionSize, hosted("nodeZ", partitionTargets...)),
+			entry:   partitionedEntry(partitionedPrimaryShards, partitionSize, hosted("nodeZ", partitionTargets...)),
 			wantErr: ErrShardNoNode,
 		},
 		{
 			name: "connection hosts a partitioned index's shards", index: "partitioned", query: "routing=" + routing,
-			slot:      partitionedSlot(partitionedPrimaryShards, partitionSize, hosted("nodeA", partitionTargets...)),
+			entry:     partitionedEntry(partitionedPrimaryShards, partitionSize, hosted("nodeA", partitionTargets...)),
 			wantExact: true,
 		},
 	}
@@ -194,8 +194,8 @@ func TestRouteEventReportsWhyShardExactRoutingMissed(t *testing.T) {
 			t.Parallel()
 
 			f := newShardRoutingE2EFixture(t)
-			if tt.slot != nil {
-				f.policy.cache.getOrCreate(tt.index).shardMap.Store(tt.slot.shardMap.Load())
+			if tt.entry != nil {
+				f.policy.cache.getOrCreate(tt.index).shardMap.Store(tt.entry.shardMap.Load())
 			}
 			var captured RouteEvent
 			var obs ConnectionObserver = &shardRoutingObserver{onRoute: func(e RouteEvent) { captured = e }}

@@ -9,6 +9,7 @@
 package opensearchtransport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -291,14 +292,7 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 	t.Parallel()
 
 	indexes := routingMetadataIndexesForLine(t, routingMetadataMaxLineLength+1)
-	shards := make([]map[string]string, 0, len(indexes))
-	for _, index := range indexes {
-		shards = append(shards, map[string]string{
-			"index": index, "shard": "0", "prirep": "p", "state": "STARTED", "node": "node1",
-		})
-	}
-	shardBody, err := json.Marshal(shards)
-	require.NoError(t, err)
+	shardBody := catShardsBody(t, indexes)
 
 	var (
 		catRequests, metadataRequests int
@@ -309,7 +303,7 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 		mockhttp.NewRoundTripFunc(t, func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path == "/_cat/shards" {
 				catRequests++
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(shardBody)))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(shardBody))}, nil
 			}
 
 			batch := requireRoutingMetadataBatch(t, req, "")
@@ -317,7 +311,7 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 			requested = append(requested, batch...)
 			return &http.Response{StatusCode: http.StatusOK, Body: routingMetadataBody(t, batch)}, nil
 		}))
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
 	tr.router = NewRouter(wrapWithRouter(NewNullPolicy(), cache, &shardCostForReads, poolSearch, nil))
 	tr.seedFallbackPool = testPool([]*Connection{conn})
 	for _, index := range indexes {
@@ -334,12 +328,102 @@ func TestRoutingMetadataBatchesPopulateRequestedShardMaps(t *testing.T) {
 			got, known := tr.ShardMap(index)
 			require.True(t, known, "routing metadata must reach the shard cache for %q", index)
 			require.Equal(t, ShardMap{RoutingNumShards: 640, PrimaryShards: 5, RoutingPartitionSize: 2}, got)
-			require.Equal(t, ReplicationSegment, cache.slotFor(index).shardMap.Load().Replication)
+			require.Equal(t, ReplicationSegment, cache.entryFor(index).shardMap.Load().Replication)
 		}
 	}
 
 	require.Len(t, requested, len(indexes), "only the initial discovery cycle must fetch each index")
 	require.ElementsMatch(t, indexes, requested)
+}
+
+// Discovery fetches routing metadata only for indexes the client has a cache
+// entry for. The refresh keeps metadata only in existing entries, so fetching an
+// index without one would discard the result and fetch it again every cycle. A
+// client that only searches wildcard patterns has no entry for any concrete
+// index, so it fetches nothing. A router composed of several policies can hold
+// several caches, and an entry in any of them counts.
+func TestRoutingMetadataSkipsIndexesWithoutAnEntry(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		cached      [][]string // indexes requested by name, per router cache
+		registered  []string   // indexes looked up with ShardMap, in the first cache
+		wantFetched []string
+	}{
+		{name: "no entries", cached: [][]string{nil}},
+		{name: "pattern-only client", cached: [][]string{{"logs-*"}}},
+		{name: "one index in use", cached: [][]string{{"used"}}, wantFetched: []string{"used"}},
+		{name: "index looked up with ShardMap", cached: [][]string{nil}, registered: []string{"used"}, wantFetched: []string{"used"}},
+		{name: "index in use by the second cache", cached: [][]string{{"logs-*"}, {"used"}}, wantFetched: []string{"used"}},
+		{name: "index in use by both caches", cached: [][]string{{"used"}, {"used"}}, wantFetched: []string{"used"}},
+	}
+	shardBody := catShardsBody(t, []string{"used", "unused-1", "unused-2"})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var requested []string
+			tr, _, conn := newInternalReqTransport(t, nil, nil,
+				mockhttp.NewRoundTripFunc(t, func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/_cat/shards" {
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(shardBody))}, nil
+					}
+
+					batch := requireRoutingMetadataBatch(t, req, "")
+					requested = append(requested, batch...)
+					return &http.Response{StatusCode: http.StatusOK, Body: routingMetadataBody(t, batch)}, nil
+				}))
+			caches := make([]*indexCache, 0, len(tt.cached))
+			policies := make([]Policy, 0, len(tt.cached))
+			for _, names := range tt.cached {
+				cache := newIndexCache(indexCacheConfig{})
+				for _, name := range names {
+					cache.getOrCreate(name)
+				}
+				caches = append(caches, cache)
+				policies = append(policies, wrapWithRouter(NewNullPolicy(), cache, &shardCostForReads, poolSearch, nil))
+			}
+			tr.router = NewRouter(policies...)
+			tr.seedFallbackPool = testPool([]*Connection{conn})
+			for _, name := range tt.registered {
+				_, known := tr.ShardMap(name)
+				require.False(t, known, "%q has no shard map before discovery", name)
+			}
+
+			for range 2 {
+				tr.fetchAndUpdateShardPlacement(t.Context())
+			}
+
+			require.ElementsMatch(t, tt.wantFetched, requested, "each index with an entry is fetched once; others never")
+			for i, cache := range caches {
+				for _, name := range tt.wantFetched {
+					if entry := cache.entryFor(name); entry != nil {
+						sm := entry.shardMap.Load()
+						require.NotNil(t, sm, "cache %d must receive the shard map for %q", i, name)
+						require.NotZero(t, sm.RoutingNumShards, "cache %d must receive routing metadata for %q", i, name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// catShardsBody is a /_cat/shards JSON response placing one started primary of
+// each index on node1.
+func catShardsBody(t *testing.T, indexes []string) []byte {
+	t.Helper()
+
+	shards := make([]map[string]string, 0, len(indexes))
+	for _, index := range indexes {
+		shards = append(shards, map[string]string{
+			"index": index, "shard": "0", "prirep": "p", "state": "STARTED", "node": "node1",
+		})
+	}
+	body, err := json.Marshal(shards)
+	require.NoError(t, err)
+
+	return body
 }
 
 func TestRoutingMetadataRequestTimeoutBoundsEachBatch(t *testing.T) {
