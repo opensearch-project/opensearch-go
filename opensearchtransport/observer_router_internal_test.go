@@ -24,11 +24,11 @@ func TestNewRouteCandidate(t *testing.T) {
 		t.Parallel()
 		conn := scoreTestConn(t, "node-1", 512*time.Microsecond, 5.0)
 		conn.Name = "data-node-1"
-		slot := &indexSlot{}
+		entry := &indexEntry{}
 		nodeInfo := map[string]*shardNodeInfo{"data-node-1": {Replicas: 3}}
-		slot.shardNodeNames.Store(&nodeInfo)
+		entry.shardNodeNames.Store(&nodeInfo)
 
-		c := newRouteCandidate(conn, slot, nil, &shardCostForReads, "", true, nil)
+		c := newRouteCandidate(conn, entry, nil, &shardCostForReads, "", true, nil)
 
 		require.Equal(t, conn.URL.String(), c.URL)
 		require.Equal(t, "node-1", c.ID)
@@ -49,9 +49,9 @@ func TestNewRouteCandidate(t *testing.T) {
 			ID:        "node-2",
 			rttRing:   newRTTRing(4),
 		}
-		slot := &indexSlot{}
+		entry := &indexEntry{}
 
-		c := newRouteCandidate(conn, slot, nil, &shardCostForReads, "", true, nil)
+		c := newRouteCandidate(conn, entry, nil, &shardCostForReads, "", true, nil)
 
 		require.Equal(t, int64(-1), c.RTTBucket)
 		require.InDelta(t, shardCostForReads[shardCostUnknown], c.ShardCostMultiplier, 0)
@@ -60,11 +60,11 @@ func TestNewRouteCandidate(t *testing.T) {
 	t.Run("with primary-only shards", func(t *testing.T) {
 		t.Parallel()
 		conn := scoreTestConn(t, "node-3", 1*time.Millisecond, 1.0)
-		slot := &indexSlot{}
+		entry := &indexEntry{}
 		nodeInfo := map[string]*shardNodeInfo{conn.Name: {Primaries: 5}}
-		slot.shardNodeNames.Store(&nodeInfo)
+		entry.shardNodeNames.Store(&nodeInfo)
 
-		c := newRouteCandidate(conn, slot, nil, &shardCostForReads, "", true, nil)
+		c := newRouteCandidate(conn, entry, nil, &shardCostForReads, "", true, nil)
 
 		require.InDelta(t, shardCostForReads[shardCostPrimary], c.ShardCostMultiplier, 0)
 	})
@@ -78,7 +78,7 @@ func TestBuildRouteEvent(t *testing.T) {
 	conn2 := scoreTestConn(t, "node-b", 400*time.Microsecond, 1.0)
 	conn2.Name = "beta"
 
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 	candidates := []*Connection{conn1, conn2}
 
 	event := buildRouteEvent(routeEventParams{
@@ -88,7 +88,7 @@ func TestBuildRouteEvent(t *testing.T) {
 		totalNodes:    5,
 		candidates:    candidates,
 		best:          conn1,
-		slot:          slot,
+		entry:         entry,
 		costs:         &shardCostForReads,
 		targetShard:   -1,
 		poolInfoReady: true,
@@ -150,7 +150,7 @@ func TestDispatchRouteSyncNoBleed(t *testing.T) {
 	conn3 := scoreTestConn(t, "node-c", 300*time.Microsecond, 1.5)
 	conn3.Name = "gamma"
 
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 	// A synchronous observer does nothing special; dispatchRoute auto-reclaims
 	// the backing array after OnRoute returns, so the next dispatch may reuse it.
 	obs := &captureCandidatesObserver{}
@@ -158,12 +158,12 @@ func TestDispatchRouteSyncNoBleed(t *testing.T) {
 	dispatchRoute(obs, routeEventParams{
 		indexName: "idx", key: "idx",
 		candidates: []*Connection{conn1, conn2}, best: conn1,
-		slot: slot, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
+		entry: entry, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
 	})
 	dispatchRoute(obs, routeEventParams{
 		indexName: "idx", key: "idx",
 		candidates: []*Connection{conn3, conn1, conn2}, best: conn3,
-		slot: slot, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
+		entry: entry, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
 	})
 
 	// Auto-reclaim + reuse must not leak the first dispatch's candidates into the
@@ -180,7 +180,7 @@ func TestDispatchRouteRetainedNotReused(t *testing.T) {
 	conn1 := scoreTestConn(t, "node-a", 200*time.Microsecond, 2.0)
 	conn2 := scoreTestConn(t, "node-b", 400*time.Microsecond, 1.0)
 
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 	// An async consumer retains each event and defers Release, so the transport
 	// must not recycle a retained backing array under it.
 	obs := &captureCandidatesObserver{retain: true}
@@ -190,7 +190,7 @@ func TestDispatchRouteRetainedNotReused(t *testing.T) {
 		key:           "idx",
 		candidates:    []*Connection{conn1, conn2},
 		best:          conn1,
-		slot:          slot,
+		entry:         entry,
 		costs:         &shardCostForReads,
 		targetShard:   -1,
 		poolInfoReady: true,
@@ -215,7 +215,7 @@ func TestRouteEventReleaseSafety(t *testing.T) {
 	t.Parallel()
 
 	conn1 := scoreTestConn(t, "node-a", 200*time.Microsecond, 2.0)
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 
 	// Retain once inside OnRoute, then over-release: the matching Release plus an
 	// extra one must not panic or return the buffer to the pool twice.
@@ -230,7 +230,7 @@ func TestRouteEventReleaseSafety(t *testing.T) {
 		key:           "idx",
 		candidates:    []*Connection{conn1},
 		best:          conn1,
-		slot:          slot,
+		entry:         entry,
 		costs:         &shardCostForReads,
 		targetShard:   -1,
 		poolInfoReady: true,
@@ -260,7 +260,7 @@ func TestDispatchRouteConcurrentRetainRelease(t *testing.T) {
 	conn1.Name = "alpha"
 	conn2 := scoreTestConn(t, "node-b", 400*time.Microsecond, 1.0)
 	conn2.Name = "beta"
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 
 	// The observer retains synchronously, then a reader goroutine consumes the
 	// candidates and releases. A wrong count would let the array be recycled and
@@ -281,7 +281,7 @@ func TestDispatchRouteConcurrentRetainRelease(t *testing.T) {
 	params := routeEventParams{
 		indexName: "idx", key: "idx",
 		candidates: []*Connection{conn1, conn2}, best: conn1,
-		slot: slot, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
+		entry: entry, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
 	}
 
 	var dispatchers sync.WaitGroup
@@ -302,7 +302,7 @@ func TestDispatchRouteDropsOversizedBacking(t *testing.T) {
 	for i := range conns {
 		conns[i] = scoreTestConn(t, "node", 200*time.Microsecond, 1.0)
 	}
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 	obs := &captureCandidatesObserver{}
 
 	// A fan-out beyond the pool cap must still deliver all candidates; on
@@ -313,7 +313,7 @@ func TestDispatchRouteDropsOversizedBacking(t *testing.T) {
 			key:           "idx",
 			candidates:    conns,
 			best:          conns[0],
-			slot:          slot,
+			entry:         entry,
 			costs:         &shardCostForReads,
 			targetShard:   -1,
 			poolInfoReady: true,
@@ -328,7 +328,7 @@ func TestIndexRouterEmitsObserverEvent(t *testing.T) {
 
 	obs := newRecordingObserver()
 
-	policy := newIndexRouter(indexSlotCacheConfig{
+	policy := newIndexRouter(indexCacheConfig{
 		minFanOut:    2,
 		maxFanOut:    8,
 		decayFactor:  0.999,
@@ -365,7 +365,7 @@ func TestDocRouterEmitsObserverEvent(t *testing.T) {
 	t.Parallel()
 
 	obs := newRecordingObserver()
-	cache := newIndexSlotCache(indexSlotCacheConfig{
+	cache := newIndexCache(indexCacheConfig{
 		minFanOut:    2,
 		maxFanOut:    8,
 		decayFactor:  0.999,
@@ -398,10 +398,10 @@ func TestDocRouterEmitsObserverEvent(t *testing.T) {
 	require.Equal(t, "my-index/123", events[0].Key)
 }
 
-func TestIndexSlotCacheSnapshot(t *testing.T) {
+func TestIndexCacheSnapshot(t *testing.T) {
 	t.Parallel()
 
-	cache := newIndexSlotCache(indexSlotCacheConfig{
+	cache := newIndexCache(indexCacheConfig{
 		minFanOut:       2,
 		maxFanOut:       16,
 		decayFactor:     0.999,
@@ -409,7 +409,7 @@ func TestIndexSlotCacheSnapshot(t *testing.T) {
 		idleEvictionTTL: 90 * time.Minute,
 	})
 
-	// Create some index slots by requesting them.
+	// Create some index entries by requesting them.
 	cache.getOrCreate("index-alpha")
 	cache.getOrCreate("index-beta")
 	cache.getOrCreate("index-gamma")
@@ -540,12 +540,12 @@ func TestBuildConnectionMetricScoringFields(t *testing.T) {
 func BenchmarkDispatchRouteReleased(b *testing.B) {
 	conn1 := scoreTestConn(b, "node-a", 200*time.Microsecond, 2.0)
 	conn2 := scoreTestConn(b, "node-b", 400*time.Microsecond, 1.0)
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 	obs := &captureCandidatesObserver{}
 	params := routeEventParams{
 		indexName: "idx", key: "idx",
 		candidates: []*Connection{conn1, conn2}, best: conn1,
-		slot: slot, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
+		entry: entry, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
 	}
 
 	b.ReportAllocs()
@@ -567,12 +567,12 @@ type noopRouteObserver struct{ BaseConnectionObserver }
 func BenchmarkDispatchRoutePooledAllocs(b *testing.B) {
 	conn1 := scoreTestConn(b, "node-a", 200*time.Microsecond, 2.0)
 	conn2 := scoreTestConn(b, "node-b", 400*time.Microsecond, 1.0)
-	slot := &indexSlot{}
+	entry := &indexEntry{}
 	obs := noopRouteObserver{}
 	params := routeEventParams{
 		indexName: "idx", key: "idx",
 		candidates: []*Connection{conn1, conn2}, best: conn1,
-		slot: slot, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
+		entry: entry, costs: &shardCostForReads, targetShard: -1, poolInfoReady: true,
 	}
 	b.ReportAllocs()
 	for b.Loop() {

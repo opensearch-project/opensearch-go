@@ -30,7 +30,7 @@ var (
 //
 // When a request targets an index (e.g., GET /my-index/_search), the policy:
 //  1. Extracts the index name from the URL path
-//  2. Looks up (or creates) a routing slot in the index cache
+//  2. Looks up (or creates) an entry in the index cache
 //  3. Selects top-K nodes via rendezvous hash (K = fan-out for that index)
 //  4. Picks the best candidate by connection score (RTT * (inFlight+1)/cwnd * shardCost)
 //  5. Returns a NextHop with the selected node
@@ -38,7 +38,7 @@ var (
 // For system endpoints (no index in path), the policy returns (nil, nil)
 // to let the next policy in the chain handle the request.
 type IndexRouter struct {
-	cache      *indexSlotCache
+	cache      *indexCache
 	shardCosts *shardCostMultiplier // shard cost table (nil = shardCostForReads)
 	scoreFunc  connScoreFunc        // non-nil: dynamic read scoring; nil: static cost only
 	poolName   string               // server-side thread pool name for congestion tracking and NextHop.PoolName
@@ -62,7 +62,7 @@ func (p *IndexRouter) setEnvOverride(enabled bool) { psSetEnvOverride(&p.policyS
 // RouterOption(s). It routes a request to a node hosting the target index
 // (rendezvous-hashed top-K, optionally narrowed by ?routing= shard-exact
 // lookup) without performing document-level routing. The router creates
-// its own index slot cache and parses any shard cost configuration from
+// its own index cache and parses any shard cost configuration from
 // [WithShardCosts] (or [OPENSEARCH_GO_SHARD_COST], which takes precedence).
 //
 // Returns an error if the shard cost configuration cannot be parsed or any
@@ -72,7 +72,7 @@ func NewIndexRouter(opts ...RouterOption) (*IndexRouter, error) {
 	if err != nil {
 		return nil, err
 	}
-	cacheCfg := indexSlotCacheConfigFromRouter(cfg)
+	cacheCfg := indexCacheConfigFromRouter(cfg)
 	r := newIndexRouter(cacheCfg)
 	r.shardCosts = &costCfg.reads
 	r.scoreFunc = costCfg.scoreFunc
@@ -81,13 +81,13 @@ func NewIndexRouter(opts ...RouterOption) (*IndexRouter, error) {
 
 // newIndexRouter is the internal constructor used by tests and by the
 // public [NewIndexRouter] after option parsing. Takes the unexported
-// [indexSlotCacheConfig] directly.
-func newIndexRouter(cacheCfg indexSlotCacheConfig) *IndexRouter {
+// [indexCacheConfig] directly.
+func newIndexRouter(cacheCfg indexCacheConfig) *IndexRouter {
 	if cacheCfg.decayFactor <= 0 || cacheCfg.decayFactor >= 1 {
 		cacheCfg.decayFactor = defaultDecayFactor
 	}
 	return &IndexRouter{
-		cache:      newIndexSlotCache(cacheCfg),
+		cache:      newIndexCache(cacheCfg),
 		shardCosts: &shardCostForReads,
 		decay:      cacheCfg.decayFactor,
 	}
@@ -154,7 +154,7 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 		return NextHop{}, nil
 	}
 
-	slot := p.cache.getOrCreate(indexName)
+	entry := p.cache.getOrCreate(indexName)
 
 	// Attempt shard-exact routing when ?routing=X is present.
 	routingValue := extractRouting(req)
@@ -166,17 +166,17 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 	var totalShards int
 	var missErr error
 
-	if !needsShardSetCost(slot, routingValue, "") {
-		candidatesBuf, shardNum, shard, missErr = calcSingleKeyCost(p.cache.features, slot, routingValue, "", conns)
+	if !needsShardSetCost(entry, routingValue, "") {
+		candidatesBuf, shardNum, shard, missErr = calcSingleKeyCost(p.cache.features, entry, routingValue, "", conns)
 	} else {
-		candidatesBuf, extraCost, totalShards, missErr = calcMultiKeyCost(p.cache.features, slot, routingValue, conns)
+		candidatesBuf, extraCost, totalShards, missErr = calcMultiKeyCost(p.cache.features, entry, routingValue, conns)
 		shardNum = -1
 	}
 
 	// Shard-exact path: score the shard-hosting candidates directly.
 	if shardCandidates := candidatesBuf.Slice(); len(shardCandidates) > 0 {
 		scores := acquireFloats(len(shardCandidates))
-		best := connScoreSelect(shardCandidates, slot, shard, p.shardCosts, p.poolName,
+		best := connScoreSelect(shardCandidates, entry, shard, p.shardCosts, p.poolName,
 			loadPoolInfoReady(p.config.poolInfoReady), scores.Slice(), p.scoreFunc, extraCost.Slice(), totalShards, routeAttemptFrom(ctx))
 		scores.Release()
 		extraCost.Release()
@@ -189,7 +189,7 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 				totalNodes:          len(conns),
 				candidates:          shardCandidates,
 				best:                best,
-				slot:                slot,
+				entry:               entry,
 				shard:               shard,
 				costs:               p.shardCosts,
 				poolName:            p.poolName,
@@ -210,8 +210,8 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 	}
 
 	// Rendezvous hash fallback: select top-K via fan-out.
-	fanOut := p.cache.effectiveFanOut(slot, indexName, len(conns))
-	shardNodes := slot.shardNodeNameSet()
+	fanOut := p.cache.effectiveFanOut(entry, indexName, len(conns))
+	shardNodes := entry.shardNodeNameSet()
 
 	// Select top-K via rendezvous hash with jitter rotation.
 	bp := getConnSlice(fanOut)
@@ -222,7 +222,7 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 	}
 
 	// Update tier-span equalization: find the max RTT bucket across the
-	// candidate set and feed it to the slot's MIAD tracker. This drives
+	// candidate set and feed it to the entry's MIAD tracker. This drives
 	// cost inflation in recordCPUTime so traffic distributes evenly
 	// across all RTT tiers in the fan-out set.
 	var maxBucket rttBucket
@@ -231,11 +231,11 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 			maxBucket = b
 		}
 	}
-	slot.updateSmoothedMaxBucket(float64(maxBucket))
+	entry.updateSmoothedMaxBucket(float64(maxBucket))
 
 	// Select best candidate with warmup-aware skip/accept.
 	scores := acquireFloats(len(candidates))
-	best := connScoreSelect(candidates, slot, nil, p.shardCosts, p.poolName,
+	best := connScoreSelect(candidates, entry, nil, p.shardCosts, p.poolName,
 		loadPoolInfoReady(p.config.poolInfoReady), scores.Slice(), p.scoreFunc, nil, 0, routeAttemptFrom(ctx))
 	scores.Release()
 
@@ -260,7 +260,7 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 			totalNodes:          len(conns),
 			candidates:          candidates,
 			best:                best,
-			slot:                slot,
+			entry:               entry,
 			costs:               p.shardCosts,
 			poolName:            p.poolName,
 			routingValue:        routingValue,
@@ -293,7 +293,7 @@ func (p *IndexRouter) RotateStandby(_ context.Context, _ int) (int, error) {
 }
 
 // routerCache implements [routerCacheProvider].
-func (p *IndexRouter) routerCache() *indexSlotCache {
+func (p *IndexRouter) routerCache() *indexCache {
 	return p.cache
 }
 
@@ -440,7 +440,7 @@ func warmupPenalty(cs connState) float64 {
 //
 // When shard is non-nil (shard lookup path), scoring uses [forShard] for
 // per-shard primary/replica cost. When nil (index lookup or cluster lookup),
-// scoring uses [forNode] with per-node aggregate data from the index slot.
+// scoring uses [forNode] with per-node aggregate data from the index entry.
 //
 // When scoreFunc is non-nil, it replaces the static scoring formula for
 // all candidates. This allows operation-specific scoring strategies (e.g.,
@@ -459,7 +459,7 @@ func warmupPenalty(cs connState) float64 {
 // totalShards is 0 when there is no shard set.
 func connScoreSelect(
 	candidates []*Connection,
-	slot *indexSlot,
+	entry *indexEntry,
 	shard *shardNodes,
 	costs *shardCostMultiplier,
 	poolName string,
@@ -497,8 +497,8 @@ func connScoreSelect(
 		case shard != nil:
 			sc = costs.forShard(shard, c.Name)
 			primaryPct = calcShardPrimaryPct(shard, c.Name)
-		case slot != nil:
-			nodeInfo := slot.shardNodeInfoFor(c.Name)
+		case entry != nil:
+			nodeInfo := entry.shardNodeInfoFor(c.Name)
 			sc = costs.forNode(nodeInfo)
 			primaryPct = calcNodePrimaryPct(nodeInfo)
 		default:

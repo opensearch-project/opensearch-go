@@ -14,110 +14,110 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_FirstObservation(t *testing.T) {
-	slot := &indexSlot{clock: newTestClock()}
+func TestIndexEntry_UpdateSmoothedMaxBucket_FirstObservation(t *testing.T) {
+	entry := &indexEntry{clock: newTestClock()}
 
-	result := slot.updateSmoothedMaxBucket(8.0)
+	result := entry.updateSmoothedMaxBucket(8.0)
 	require.InDelta(t, 8.0, result, 0.01, "first observation should snap to observed value")
-	require.InDelta(t, 8.0, slot.loadSmoothedMaxBucket(), 0.01)
+	require.InDelta(t, 8.0, entry.loadSmoothedMaxBucket(), 0.01)
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_FirstObservation_FloorAtOne(t *testing.T) {
-	slot := &indexSlot{clock: newTestClock()}
+func TestIndexEntry_UpdateSmoothedMaxBucket_FirstObservation_FloorAtOne(t *testing.T) {
+	entry := &indexEntry{clock: newTestClock()}
 
-	result := slot.updateSmoothedMaxBucket(0.5)
+	result := entry.updateSmoothedMaxBucket(0.5)
 	require.InDelta(t, 1.0, result, 0.01, "first observation should be floored at 1.0")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_MI_FastGrowth(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_MI_FastGrowth(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 1 (local-only fan-out).
-	slot.updateSmoothedMaxBucket(1.0)
+	entry.updateSmoothedMaxBucket(1.0)
 
 	// Advance 2 seconds (one MI half-life), then observe bucket 8.
 	clk.Advance(2 * time.Second)
-	result := slot.updateSmoothedMaxBucket(8.0)
+	result := entry.updateSmoothedMaxBucket(8.0)
 
 	// Gap was 7 (from 1 to 8). After 2s (one MI half-life), ~50% of gap closed.
 	// Expected: 8 - 7*0.5 = 4.5
 	require.InDelta(t, 4.5, result, 0.5, "MI should close ~50%% of gap in one half-life")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_MI_ConvergesQuickly(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_MI_ConvergesQuickly(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 1.
-	slot.updateSmoothedMaxBucket(1.0)
+	entry.updateSmoothedMaxBucket(1.0)
 
 	// After 6 seconds (3 MI half-lives), ~87.5% of gap should close.
 	clk.Advance(6 * time.Second)
-	result := slot.updateSmoothedMaxBucket(8.0)
+	result := entry.updateSmoothedMaxBucket(8.0)
 
 	// Expected: 8 - 7*0.125 = 7.125
 	require.InDelta(t, 7.125, result, 0.01, "MI should close ~87.5%% of gap in 3 half-lives")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_AD_SlowDecrease(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_AD_SlowDecrease(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 8 (remote tier active).
-	slot.updateSmoothedMaxBucket(8.0)
+	entry.updateSmoothedMaxBucket(8.0)
 
 	// After 50 seconds at AD rate of 0.03/sec, should decrease by 1.5.
 	clk.Advance(50 * time.Second)
-	result := slot.updateSmoothedMaxBucket(1.0)
+	result := entry.updateSmoothedMaxBucket(1.0)
 
 	// Expected: max(8 - 0.03*50, 1.0) = max(6.5, 1.0) = 6.5
 	require.InDelta(t, 6.5, result, 0.01, "AD should decrease linearly at 0.03 buckets/sec")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_AD_ClampsToObserved(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_AD_ClampsToObserved(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 8.
-	slot.updateSmoothedMaxBucket(8.0)
+	entry.updateSmoothedMaxBucket(8.0)
 
 	// After 200 seconds at AD rate 0.03/sec: 8 - 6.0 = 2.0, clamped to observed (4.0).
 	clk.Advance(200 * time.Second)
-	result := slot.updateSmoothedMaxBucket(4.0)
+	result := entry.updateSmoothedMaxBucket(4.0)
 
 	require.InDelta(t, 4.0, result, 0.01, "AD should clamp to observed value, not overshoot")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_AD_FloorAtOne(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_AD_FloorAtOne(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
-	slot.updateSmoothedMaxBucket(4.0)
+	entry.updateSmoothedMaxBucket(4.0)
 
 	// Long idle period: decrease to floor.
 	clk.Advance(200 * time.Second)
-	result := slot.updateSmoothedMaxBucket(0.5)
+	result := entry.updateSmoothedMaxBucket(0.5)
 
 	require.InDelta(t, 1.0, result, 0.01, "AD should not go below floor of 1.0")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_MIAD_Asymmetry(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_MIAD_Asymmetry(t *testing.T) {
 	// Verify that growth is faster than decrease: MIAD, not AIMD.
 	clkUp := newTestClock()
 	clkDown := newTestClock()
-	slotUp := &indexSlot{clock: clkUp}
-	slotDown := &indexSlot{clock: clkDown}
+	entryUp := &indexEntry{clock: clkUp}
+	entryDown := &indexEntry{clock: clkDown}
 
 	// Growth scenario: 1 -> 8, measured after 2 seconds.
-	slotUp.updateSmoothedMaxBucket(1.0)
+	entryUp.updateSmoothedMaxBucket(1.0)
 	clkUp.Advance(2 * time.Second)
-	up := slotUp.updateSmoothedMaxBucket(8.0)
+	up := entryUp.updateSmoothedMaxBucket(8.0)
 
 	// Decrease scenario: 8 -> 1, measured after 2 seconds.
-	slotDown.updateSmoothedMaxBucket(8.0)
+	entryDown.updateSmoothedMaxBucket(8.0)
 	clkDown.Advance(2 * time.Second)
-	down := slotDown.updateSmoothedMaxBucket(1.0)
+	down := entryDown.updateSmoothedMaxBucket(1.0)
 
 	// Growth should be closer to 8 than decrease is to 1.
 	growthFraction := (up - 1.0) / 7.0   // fraction of gap closed upward
@@ -243,18 +243,18 @@ func TestBucketNormalization_EqualScoresAtEquilibrium(t *testing.T) {
 }
 
 func TestPolicyChain_SmoothedMaxBucketForIndex(t *testing.T) {
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
 
-	// Create a slot and set its smoothed max bucket.
-	slot := cache.getOrCreate("orders")
-	slot.clock = newTestClock()
-	slot.updateSmoothedMaxBucket(8.0)
+	// Create an entry and set its smoothed max bucket.
+	entry := cache.getOrCreate("orders")
+	entry.clock = newTestClock()
+	entry.updateSmoothedMaxBucket(8.0)
 
 	policy := &IndexRouter{cache: cache}
 	chain := &PolicyChain{policies: []Policy{policy}}
 
 	result := chain.smoothedMaxBucketForIndex("orders")
-	require.InDelta(t, 8.0, result, 0.01, "should return slot's smoothed max bucket")
+	require.InDelta(t, 8.0, result, 0.01, "should return entry's smoothed max bucket")
 
 	result = chain.smoothedMaxBucketForIndex("nonexistent")
 	require.InDelta(t, 0.0, result, 0.01, "should return 0 for unknown index")
@@ -264,7 +264,7 @@ func TestPolicyChain_SmoothedMaxBucketForIndex(t *testing.T) {
 }
 
 func TestFindRouterCache_WalksTree(t *testing.T) {
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
 	inner := &IndexRouter{cache: cache}
 	wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
@@ -278,38 +278,38 @@ func TestFindRouterCache_WalksTree(t *testing.T) {
 
 // --- MIAD edge-case tests ---
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_MI_FullConvergence(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_MI_FullConvergence(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 1.
-	slot.updateSmoothedMaxBucket(1.0)
+	entry.updateSmoothedMaxBucket(1.0)
 
 	// Repeatedly observe bucket 8 every 2s (one MI half-life per step).
 	// After 10 iterations (20s = 10 MI half-lives), the smoothed value
 	// should be within 0.01 of the target.
 	for range 10 {
 		clk.Advance(2 * time.Second)
-		slot.updateSmoothedMaxBucket(8.0)
+		entry.updateSmoothedMaxBucket(8.0)
 	}
 
-	got := slot.loadSmoothedMaxBucket()
+	got := entry.loadSmoothedMaxBucket()
 	require.InDelta(t, 8.0, got, 0.01, "MI should converge to observed after 10 half-lives")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_AD_FullDrain(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_AD_FullDrain(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 8.
-	slot.updateSmoothedMaxBucket(8.0)
+	entry.updateSmoothedMaxBucket(8.0)
 
 	// AD rate = 0.03 buckets/sec. Every 10s step decreases by 0.3.
 	// 8.0 -> 7.7 -> 7.4 -> ... -> 1.1 -> 1.0 (clamped) -> 1.0 (stable)
 	prev := 8.0
 	for step := range 30 {
 		clk.Advance(10 * time.Second)
-		got := slot.updateSmoothedMaxBucket(1.0)
+		got := entry.updateSmoothedMaxBucket(1.0)
 
 		expected := math.Max(prev-miadADRate*10, 1.0)
 		require.InDelta(t, expected, got, 0.01,
@@ -320,7 +320,7 @@ func TestIndexSlot_UpdateSmoothedMaxBucket_AD_FullDrain(t *testing.T) {
 			// Once clamped, verify it stays at 1.0 for remaining steps.
 			for range 3 {
 				clk.Advance(10 * time.Second)
-				got = slot.updateSmoothedMaxBucket(1.0)
+				got = entry.updateSmoothedMaxBucket(1.0)
 				require.InDelta(t, 1.0, got, 0.01, "should stay clamped at floor")
 			}
 			return
@@ -329,34 +329,34 @@ func TestIndexSlot_UpdateSmoothedMaxBucket_AD_FullDrain(t *testing.T) {
 	t.Fatal("AD did not reach floor within 30 steps")
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_AlternatingSpikes(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_AlternatingSpikes(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 1.
-	slot.updateSmoothedMaxBucket(1.0)
+	entry.updateSmoothedMaxBucket(1.0)
 
 	// Alternate between observing 8 (MI, fast grow) and 1 (AD, slow shrink)
 	// every 2 seconds. The MIAD asymmetry should ratchet the value upward.
 	for range 10 {
 		clk.Advance(2 * time.Second)
-		slot.updateSmoothedMaxBucket(8.0) // MI: fast convergence toward 8
+		entry.updateSmoothedMaxBucket(8.0) // MI: fast convergence toward 8
 
 		clk.Advance(2 * time.Second)
-		slot.updateSmoothedMaxBucket(1.0) // AD: slow linear decrease
+		entry.updateSmoothedMaxBucket(1.0) // AD: slow linear decrease
 	}
 
-	got := slot.loadSmoothedMaxBucket()
+	got := entry.loadSmoothedMaxBucket()
 	require.Greater(t, got, 4.5,
 		"MIAD asymmetry should ratchet value above midpoint under alternating spikes (got %.2f)", got)
 }
 
-func TestIndexSlot_UpdateSmoothedMaxBucket_TinyDt(t *testing.T) {
+func TestIndexEntry_UpdateSmoothedMaxBucket_TinyDt(t *testing.T) {
 	clk := newTestClock()
-	slot := &indexSlot{clock: clk}
+	entry := &indexEntry{clock: clk}
 
 	// Initialize at bucket 1.
-	slot.updateSmoothedMaxBucket(1.0)
+	entry.updateSmoothedMaxBucket(1.0)
 
 	// 100 updates with 1ms gaps, always observing 8.
 	// Each MI step closes a tiny fraction of the gap.
@@ -364,12 +364,12 @@ func TestIndexSlot_UpdateSmoothedMaxBucket_TinyDt(t *testing.T) {
 	//   new = 8 - (8-1) * exp(-ln(2)/2 * 0.1) = 8 - 7 * exp(-0.03466) ~= 8 - 6.761 ~= 1.239
 	for range 100 {
 		clk.Advance(1 * time.Millisecond)
-		slot.updateSmoothedMaxBucket(8.0)
+		entry.updateSmoothedMaxBucket(8.0)
 	}
 
 	miLambda := math.Ln2 / miadMIHalfLife
 	expected := 8.0 - 7.0*math.Exp(-miLambda*0.1)
-	got := slot.loadSmoothedMaxBucket()
+	got := entry.loadSmoothedMaxBucket()
 	require.InDelta(t, expected, got, 0.01,
 		"100 tiny MI steps (100ms total) should compound to match formula")
 }

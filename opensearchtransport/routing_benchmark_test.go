@@ -241,7 +241,7 @@ func BenchmarkPolicy(b *testing.B) {
 			createBenchConnection("http://bench-data-2:9200", "bench-data-2", 1*time.Millisecond, 300.0, RoleData),
 			createBenchConnection("http://bench-data-3:9200", "bench-data-3", 2*time.Millisecond, 100.0, RoleData),
 		}
-		policy := newIndexRouter(indexSlotCacheConfig{})
+		policy := newIndexRouter(indexCacheConfig{})
 		_ = policy.DiscoveryUpdate(scoredConns, nil, nil)
 
 		indexReq := &http.Request{
@@ -265,7 +265,7 @@ func BenchmarkPolicy(b *testing.B) {
 			load := float64(100 + i*50)
 			scoredConns[i] = createBenchConnection("http://"+id+":9200", id, rtt, load, RoleData)
 		}
-		policy := newIndexRouter(indexSlotCacheConfig{})
+		policy := newIndexRouter(indexCacheConfig{})
 		_ = policy.DiscoveryUpdate(scoredConns, nil, nil)
 
 		indexReq := &http.Request{
@@ -286,7 +286,7 @@ func BenchmarkPolicy(b *testing.B) {
 			createBenchConnection("http://bench-data-1:9200", "bench-data-1", 1*time.Millisecond, 100.0, RoleData),
 			createBenchConnection("http://bench-data-2:9200", "bench-data-2", 1*time.Millisecond, 100.0, RoleData),
 		}
-		policy := newIndexRouter(indexSlotCacheConfig{})
+		policy := newIndexRouter(indexCacheConfig{})
 		_ = policy.DiscoveryUpdate(scoredConns, nil, nil)
 
 		sysReq := &http.Request{
