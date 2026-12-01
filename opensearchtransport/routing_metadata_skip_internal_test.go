@@ -97,10 +97,10 @@ func TestRoutingMetadataSkipsIndexesWithoutASlot(t *testing.T) {
 func catShardsBody(t *testing.T, indexes []string) []byte {
 	t.Helper()
 
-	shards := make([]map[string]string, 0, len(indexes))
+	shards := make([]catShardsEntry, 0, len(indexes))
 	for _, index := range indexes {
-		shards = append(shards, map[string]string{
-			"index": index, "shard": "0", "prirep": "p", "state": "STARTED", "node": "node1",
+		shards = append(shards, catShardsEntry{
+			Index: index, Shard: "0", PriRep: shardTypePrimary, State: shardStateStarted, Node: "node1",
 		})
 	}
 	body, err := json.Marshal(shards)
