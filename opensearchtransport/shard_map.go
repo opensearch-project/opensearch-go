@@ -51,7 +51,7 @@ func (m ShardMap) ShardForDocument(routing, id string) (int, bool) {
 
 // shardMapCache returns the router's index cache, or nil when the transport
 // has none.
-func (tr *Transport) shardMapCache() *indexSlotCache {
+func (tr *Transport) shardMapCache() *indexCache {
 	if tr.router == nil {
 		return nil
 	}

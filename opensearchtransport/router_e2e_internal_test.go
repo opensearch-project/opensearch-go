@@ -128,7 +128,7 @@ func newE2EPolicy(t *testing.T, conns []*Connection) *IndexRouter {
 	t.Helper()
 	pir := &atomic.Bool{}
 	pir.Store(true) // E2E tests use post-quorum pool data
-	policy := newIndexRouter(indexSlotCacheConfig{
+	policy := newIndexRouter(indexCacheConfig{
 		minFanOut:    1,
 		maxFanOut:    32,
 		decayFactor:  defaultDecayFactor,
@@ -140,31 +140,31 @@ func newE2EPolicy(t *testing.T, conns []*Connection) *IndexRouter {
 	return policy
 }
 
-// forceFanOut sets the shard-node floor for an index slot, ensuring
+// forceFanOut sets the shard-node floor for an index entry, ensuring
 // effectiveFanOut returns at least k. effectiveFanOut recomputes K on
 // every Eval from max(minFanOut, shardFloor, rateFanOut); it does NOT
-// read slot.fanOut. Setting shardNodeCount provides the floor that guarantees
+// read entry.fanOut. Setting shardNodeCount provides the floor that guarantees
 // all k nodes appear in the candidate set.
 func forceFanOut(policy *IndexRouter, index string, k int) {
-	slot := policy.cache.getOrCreate(index)
-	slot.shardNodeCount.Store(int32(k)) //nolint:gosec // test value
+	entry := policy.cache.getOrCreate(index)
+	entry.shardNodeCount.Store(int32(k)) //nolint:gosec // test value
 }
 
-// setShardPlacement installs per-node shard placement data on an index slot.
+// setShardPlacement installs per-node shard placement data on an index entry.
 // This sets shardNodeNames (used by rendezvousTopK for the shard/non-shard
 // partition and by calcConnScore for shard cost lookup) but does NOT set
 // shardNodeCount (the shard floor for effectiveFanOut). Use forceFanOut to
 // control the effective fan-out independently.
 func setShardPlacement(policy *IndexRouter, index string, placement map[string]*shardNodeInfo) {
-	slot := policy.cache.getOrCreate(index)
-	slot.shardNodeNames.Store(&placement)
+	entry := policy.cache.getOrCreate(index)
+	entry.shardNodeNames.Store(&placement)
 }
 
-// setSlotClock injects a testClock into the index slot for deterministic
+// setEntryClock injects a testClock into the index entry for deterministic
 // MIAD smoothedMaxBucket updates.
-func setSlotClock(policy *IndexRouter, index string, clk *testClock) {
-	slot := policy.cache.getOrCreate(index)
-	slot.clock = clk
+func setEntryClock(policy *IndexRouter, index string, clk *testClock) {
+	entry := policy.cache.getOrCreate(index)
+	entry.clock = clk
 }
 
 // --- E2E test scenarios -----------------------------------------------------
@@ -193,7 +193,7 @@ func TestRouterE2E_SameTier_EqualWP(t *testing.T) {
 	}
 
 	policy := newE2EPolicy(t, conns)
-	setSlotClock(policy, index, clk)
+	setEntryClock(policy, index, clk)
 	forceFanOut(policy, index, len(conns))
 
 	// All replica shards --equal shard cost.
@@ -241,7 +241,7 @@ func TestRouterE2E_CrossAZ_EqualWP(t *testing.T) {
 	}
 
 	policy := newE2EPolicy(t, conns)
-	setSlotClock(policy, index, clk)
+	setEntryClock(policy, index, clk)
 	forceFanOut(policy, index, len(conns))
 
 	placement := map[string]*shardNodeInfo{
@@ -303,7 +303,7 @@ func TestRouterE2E_ThreeTiers_EqualWP(t *testing.T) {
 	}
 
 	policy := newE2EPolicy(t, conns)
-	setSlotClock(policy, index, clk)
+	setEntryClock(policy, index, clk)
 	forceFanOut(policy, index, len(conns))
 
 	placement := map[string]*shardNodeInfo{
@@ -348,7 +348,7 @@ func TestRouterE2E_CrossAZ_MixedWP(t *testing.T) {
 	}
 
 	policy := newE2EPolicy(t, conns)
-	setSlotClock(policy, index, clk)
+	setEntryClock(policy, index, clk)
 	forceFanOut(policy, index, len(conns))
 
 	placement := map[string]*shardNodeInfo{
@@ -393,7 +393,7 @@ func TestRouterE2E_HeterogeneousProcessors(t *testing.T) {
 	}
 
 	policy := newE2EPolicy(t, conns)
-	setSlotClock(policy, index, clk)
+	setEntryClock(policy, index, clk)
 	forceFanOut(policy, index, len(conns))
 
 	placement := map[string]*shardNodeInfo{
@@ -445,7 +445,7 @@ func TestRouterE2E_FanOutExpansion(t *testing.T) {
 	// With decay=0.999 and rate=1 per getOrCreate call, requestDecay
 	// approaches steady state ~1000. K = counter/50 + 1, clamped to
 	// activeNodeCount. So K grows: 1 -> 2 -> ... -> 6 over ~250 requests.
-	policy := newIndexRouter(indexSlotCacheConfig{
+	policy := newIndexRouter(indexCacheConfig{
 		minFanOut:    1,
 		maxFanOut:    32,
 		decayFactor:  defaultDecayFactor,
@@ -453,7 +453,7 @@ func TestRouterE2E_FanOutExpansion(t *testing.T) {
 	})
 	err := policy.DiscoveryUpdate(conns, nil, nil)
 	require.NoError(t, err)
-	setSlotClock(policy, index, clk)
+	setEntryClock(policy, index, clk)
 
 	// Set shard node names for the shard/non-shard partition in rendezvousTopK,
 	// but do NOT set shardNodeCount (the shard floor) so rateFanOut drives K growth.
@@ -501,12 +501,12 @@ func TestRouterE2E_FanOutExpansion(t *testing.T) {
 	}
 
 	// Verify K has grown by calling effectiveFanOut (the actual computation
-	// used by Eval). slot.fanOut is only written by updateFromDiscovery,
+	// used by Eval). entry.fanOut is only written by updateFromDiscovery,
 	// not by Eval, so reading it directly would be misleading.
-	slot := policy.cache.slotFor(index)
-	require.NotNil(t, slot)
-	effectiveK := policy.cache.effectiveFanOut(slot, index, len(conns))
-	t.Logf("phase2: effectiveFanOut=%d (requestDecay=%.1f)", effectiveK, slot.requestDecay.load())
+	entry := policy.cache.entryFor(index)
+	require.NotNil(t, entry)
+	effectiveK := policy.cache.effectiveFanOut(entry, index, len(conns))
+	t.Logf("phase2: effectiveFanOut=%d (requestDecay=%.1f)", effectiveK, entry.requestDecay.load())
 	require.GreaterOrEqual(t, effectiveK, 4,
 		"fan-out should grow to include remote tier after sustained traffic")
 

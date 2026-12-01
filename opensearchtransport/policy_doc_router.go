@@ -36,9 +36,9 @@ var (
 //
 // For non-document requests, returns a zero-value NextHop to fall through.
 type DocRouter struct {
-	cache     *indexSlotCache // shared with IndexRouter
-	scoreFunc connScoreFunc   // non-nil: dynamic read scoring; nil: static cost only
-	poolName  string          // server-side thread pool name for congestion tracking and NextHop.PoolName
+	cache     *indexCache   // shared with IndexRouter
+	scoreFunc connScoreFunc // non-nil: dynamic read scoring; nil: static cost only
+	poolName  string        // server-side thread pool name for congestion tracking and NextHop.PoolName
 	jitter    atomic.Int64
 	decay     float64
 	observer  atomic.Pointer[ConnectionObserver]
@@ -61,7 +61,7 @@ func (p *DocRouter) setEnvOverride(enabled bool) {
 // It routes document-level requests ({index}/_doc/{id} and friends) to a
 // node hosting the target document via murmur3 shard-exact selection,
 // falling back to rendezvous hashing when shard placement is unavailable.
-// The router creates its own index slot cache and parses any shard cost
+// The router creates its own index cache and parses any shard cost
 // configuration from [WithShardCosts] (or [OPENSEARCH_GO_SHARD_COST],
 // which takes precedence).
 //
@@ -72,8 +72,8 @@ func NewDocRouter(opts ...RouterOption) (*DocRouter, error) {
 	if err != nil {
 		return nil, err
 	}
-	cacheCfg := indexSlotCacheConfigFromRouter(cfg)
-	r := newDocRouter(newIndexSlotCache(cacheCfg), cfg.decay)
+	cacheCfg := indexCacheConfigFromRouter(cfg)
+	r := newDocRouter(newIndexCache(cacheCfg), cfg.decay)
 	r.scoreFunc = costCfg.scoreFunc
 	return r, nil
 }
@@ -82,7 +82,7 @@ func NewDocRouter(opts ...RouterOption) (*DocRouter, error) {
 // public [NewDocRouter]. The shared cache should be the one owned by an
 // [IndexRouter] when fan-out and shard placement need to stay consistent
 // across both routers; pass a fresh cache for standalone use.
-func newDocRouter(cache *indexSlotCache, decay float64) *DocRouter {
+func newDocRouter(cache *indexCache, decay float64) *DocRouter {
 	if decay <= 0 || decay >= 1 {
 		decay = defaultDecayFactor
 	}
@@ -149,8 +149,8 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 		return NextHop{}, nil
 	}
 
-	// Use the index slot for fan-out and shard data, but hash on index/docID.
-	slot := p.cache.getOrCreate(indexName)
+	// Use the index entry for fan-out and shard data, but hash on index/docID.
+	entry := p.cache.getOrCreate(indexName)
 
 	// Determine the effective routing value for shard selection:
 	//   - ?routing=X  -> use X  (explicit override)
@@ -170,16 +170,16 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 	var totalShards int
 	var missErr error
 
-	if !needsShardSetCost(slot, routingValue, docID) {
-		candidatesBuf, shardNum, shard, missErr = calcSingleKeyCost(p.cache.features, slot, routingValue, docID, conns)
+	if !needsShardSetCost(entry, routingValue, docID) {
+		candidatesBuf, shardNum, shard, missErr = calcSingleKeyCost(p.cache.features, entry, routingValue, docID, conns)
 	} else {
-		candidatesBuf, extraCost, totalShards, missErr = calcMultiKeyCost(p.cache.features, slot, routingValue, conns)
+		candidatesBuf, extraCost, totalShards, missErr = calcMultiKeyCost(p.cache.features, entry, routingValue, conns)
 		shardNum = -1
 	}
 
 	if shardCandidates := candidatesBuf.Slice(); len(shardCandidates) > 0 {
 		scores := acquireFloats(len(shardCandidates))
-		best := connScoreSelect(shardCandidates, slot, shard, &shardCostForReads, p.poolName,
+		best := connScoreSelect(shardCandidates, entry, shard, &shardCostForReads, p.poolName,
 			loadPoolInfoReady(p.config.poolInfoReady), scores.Slice(), p.scoreFunc, extraCost.Slice(), totalShards, routeAttemptFrom(ctx))
 		scores.Release()
 		extraCost.Release()
@@ -193,7 +193,7 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 				totalNodes:          len(conns),
 				candidates:          shardCandidates,
 				best:                best,
-				slot:                slot,
+				entry:               entry,
 				shard:               shard,
 				costs:               &shardCostForReads,
 				poolName:            p.poolName,
@@ -214,8 +214,8 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 	}
 
 	// Rendezvous hash fallback.
-	fanOut := p.cache.effectiveFanOut(slot, indexName, len(conns))
-	shardNodes := slot.shardNodeNameSet()
+	fanOut := p.cache.effectiveFanOut(entry, indexName, len(conns))
+	shardNodes := entry.shardNodeNameSet()
 
 	bp := getConnSlice(fanOut)
 	candidates := rendezvousTopK(indexName, docID, conns, fanOut, &p.jitter, shardNodes, bp)
@@ -231,11 +231,11 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 			maxBucket = b
 		}
 	}
-	slot.updateSmoothedMaxBucket(float64(maxBucket))
+	entry.updateSmoothedMaxBucket(float64(maxBucket))
 
 	// Select best candidate with warmup-aware skip/accept.
 	scores := acquireFloats(len(candidates))
-	best := connScoreSelect(candidates, slot, nil, &shardCostForReads, p.poolName,
+	best := connScoreSelect(candidates, entry, nil, &shardCostForReads, p.poolName,
 		loadPoolInfoReady(p.config.poolInfoReady), scores.Slice(), p.scoreFunc, nil, 0, routeAttemptFrom(ctx))
 	scores.Release()
 
@@ -248,7 +248,7 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 			totalNodes:          len(conns),
 			candidates:          candidates,
 			best:                best,
-			slot:                slot,
+			entry:               entry,
 			costs:               &shardCostForReads,
 			poolName:            p.poolName,
 			routingValue:        routingValue,
@@ -279,7 +279,7 @@ func (p *DocRouter) RotateStandby(_ context.Context, _ int) (int, error) {
 }
 
 // routerCache implements [routerCacheProvider].
-func (p *DocRouter) routerCache() *indexSlotCache {
+func (p *DocRouter) routerCache() *indexCache {
 	return p.cache
 }
 

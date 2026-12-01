@@ -308,17 +308,17 @@ func discoverFSMCheck(transport *Transport) readiness.FSMCheck {
 // selectorShardMapReady returns a selector that passes when the index's shard
 // map is fully populated in the router cache: RoutingNumShards > 0 and every
 // shard from 0..numShards-1 has a non-empty Primary node assignment.
-func selectorShardMapReady(cache *indexSlotCache, index string, numShards int) func() bool {
+func selectorShardMapReady(cache *indexCache, index string, numShards int) func() bool {
 	var seen atomic.Bool
 	return func() bool {
 		if seen.Load() {
 			return true
 		}
-		slot := cache.slotFor(index)
-		if slot == nil {
+		entry := cache.entryFor(index)
+		if entry == nil {
 			return false
 		}
-		sm := slot.shardMap.Load()
+		sm := entry.shardMap.Load()
 		if sm == nil || sm.RoutingNumShards == 0 || len(sm.Shards) < numShards {
 			return false
 		}

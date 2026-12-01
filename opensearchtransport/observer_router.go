@@ -183,7 +183,7 @@ type RouteCandidate struct {
 // formula is used via [calcConnDefaultScore].
 func newRouteCandidate(
 	conn *Connection,
-	slot *indexSlot,
+	entry *indexEntry,
 	shard *shardNodes,
 	costs *shardCostMultiplier,
 	poolName string,
@@ -197,12 +197,12 @@ func newRouteCandidate(
 	case shard != nil:
 		scm = costs.forShard(shard, conn.Name)
 		primaryPct = calcShardPrimaryPct(shard, conn.Name)
-	case slot != nil:
-		nodeInfo := slot.shardNodeInfoFor(conn.Name)
+	case entry != nil:
+		nodeInfo := entry.shardNodeInfoFor(conn.Name)
 		scm = costs.forNode(nodeInfo)
 		primaryPct = calcNodePrimaryPct(nodeInfo)
 	default:
-		scm = costs.forNode(nil) // cluster-level: no index slot
+		scm = costs.forNode(nil) // cluster-level: no index entry
 	}
 	inFlight := conn.loadInFlight(poolName)
 	cwnd := conn.loadCwnd(poolName, poolInfoReady)
@@ -255,7 +255,7 @@ type routeEventParams struct {
 	totalNodes          int
 	candidates          []*Connection
 	best                *Connection
-	slot                *indexSlot
+	entry               *indexEntry
 	shard               *shardNodes
 	costs               *shardCostMultiplier
 	poolName            string
@@ -286,7 +286,7 @@ func buildRouteEvent(p routeEventParams) RouteEvent {
 func buildRouteEventInto(cs []RouteCandidate, p routeEventParams) RouteEvent {
 	var selected RouteCandidate
 	for i, c := range p.candidates {
-		cs[i] = newRouteCandidate(c, p.slot, p.shard, p.costs, p.poolName, p.poolInfoReady, p.scoreFunc)
+		cs[i] = newRouteCandidate(c, p.entry, p.shard, p.costs, p.poolName, p.poolInfoReady, p.scoreFunc)
 		if c == p.best {
 			selected = cs[i]
 		}
@@ -300,7 +300,7 @@ func buildRouteEventInto(cs []RouteCandidate, p routeEventParams) RouteEvent {
 		CandidateCount:             len(p.candidates),
 		Selected:                   selected,
 		Candidates:                 cs,
-		ShardMapLoaded:             p.slot != nil && p.slot.shardNodeNames.Load() != nil,
+		ShardMapLoaded:             p.entry != nil && p.entry.shardNodeNames.Load() != nil,
 		RoutingValue:               p.routingValue,
 		EffectiveRoutingKey:        p.effectiveRoutingKey,
 		TargetShard:                p.targetShard,

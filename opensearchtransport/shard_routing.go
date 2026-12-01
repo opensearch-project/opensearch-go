@@ -49,7 +49,7 @@ func noRoutingKeyErr(features routingFeatures) error {
 // [shardCostMultiplier.forShard].
 func calcSingleKeyCost(
 	features routingFeatures,
-	slot *indexSlot,
+	entry *indexEntry,
 	routingValue string,
 	docID string,
 	conns []*Connection,
@@ -62,7 +62,7 @@ func calcSingleKeyCost(
 		return pooledConns{}, -1, nil, ErrNoRoutingKey
 	}
 
-	sm := slot.shardMap.Load()
+	sm := entry.shardMap.Load()
 	if sm == nil || sm.NumberOfPrimaryShards == 0 || sm.RoutingNumShards == 0 || len(sm.Shards) == 0 {
 		return pooledConns{}, -1, nil, ErrShardMapUnknown
 	}
@@ -116,12 +116,12 @@ func calcSingleKeyCost(
 // rather than [calcSingleKeyCost]: a comma-separated routing list, or a single
 // routing value without a document ID on a partitioned index, which targets
 // several shards (see [shardhash.ForDocument]).
-func needsShardSetCost(slot *indexSlot, routingValue, docID string) bool {
+func needsShardSetCost(entry *indexEntry, routingValue, docID string) bool {
 	if strings.Contains(routingValue, routingValueSeparator) {
 		return true
 	}
 
-	sm := slot.shardMap.Load()
+	sm := entry.shardMap.Load()
 
 	return routingValue != "" && docID == "" && sm != nil && sm.RoutingPartitionSize > 1
 }
@@ -151,7 +151,7 @@ func needsShardSetCost(slot *indexSlot, routingValue, docID string) bool {
 // features returns no candidates and a nil error, since that is not a miss.
 func calcMultiKeyCost(
 	features routingFeatures,
-	slot *indexSlot,
+	entry *indexEntry,
 	routingValue string,
 	conns []*Connection,
 ) (pooledConns, pooledFloats, int, error) {
@@ -162,7 +162,7 @@ func calcMultiKeyCost(
 		return pooledConns{}, pooledFloats{}, 0, ErrNoRoutingKey
 	}
 
-	sm := slot.shardMap.Load()
+	sm := entry.shardMap.Load()
 	if sm == nil || sm.NumberOfPrimaryShards == 0 || sm.RoutingNumShards == 0 || len(sm.Shards) == 0 {
 		return pooledConns{}, pooledFloats{}, 0, ErrShardMapUnknown
 	}

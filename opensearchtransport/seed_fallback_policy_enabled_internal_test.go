@@ -91,7 +91,7 @@ func TestPolicyEnabledExcludesUnverifiedDiscovered(t *testing.T) {
 			name: "IndexRouter",
 			build: func(t *testing.T) (Policy, *Connection) {
 				t.Helper()
-				p := newIndexRouter(indexSlotCacheConfig{})
+				p := newIndexRouter(indexCacheConfig{})
 				return p, newUnverifiedDiscoveredConn("http://node1:9200", RoleData)
 			},
 		},
@@ -151,7 +151,7 @@ func TestPolicyEnabledIncludesVerifiedDiscovered(t *testing.T) {
 			name: "IndexRouter",
 			build: func(t *testing.T) (Policy, *Connection) {
 				t.Helper()
-				p := newIndexRouter(indexSlotCacheConfig{})
+				p := newIndexRouter(indexCacheConfig{})
 				return p, createTestConnection("http://node1:9200", RoleData)
 			},
 		},

@@ -135,7 +135,7 @@ func TestExtractDocumentFromPath(t *testing.T) {
 func newDocRouterTestPolicy(t *testing.T, nodeCount int) (*DocRouter, []*Connection) {
 	t.Helper()
 
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
 	p := newDocRouter(cache, defaultDecayFactor)
 
 	conns := make([]*Connection, nodeCount)
@@ -189,7 +189,7 @@ func TestDocRouterEval(t *testing.T) {
 
 	t.Run("no connections returns nil", func(t *testing.T) {
 		t.Parallel()
-		cache := newIndexSlotCache(indexSlotCacheConfig{})
+		cache := newIndexCache(indexCacheConfig{})
 		p := newDocRouter(cache, defaultDecayFactor)
 		// Do not call DiscoveryUpdate -- no connections.
 
@@ -230,7 +230,7 @@ func TestDocRouterDiscoveryUpdate(t *testing.T) {
 
 	t.Run("add connections makes IsEnabled true", func(t *testing.T) {
 		t.Parallel()
-		cache := newIndexSlotCache(indexSlotCacheConfig{})
+		cache := newIndexCache(indexCacheConfig{})
 		p := newDocRouter(cache, defaultDecayFactor)
 
 		require.False(t, p.IsEnabled(), "should not be enabled before any connections")
@@ -362,7 +362,7 @@ func TestNewDocRouter_InvalidDecay(t *testing.T) {
 
 	t.Run("zero decay uses default", func(t *testing.T) {
 		t.Parallel()
-		cache := newIndexSlotCache(indexSlotCacheConfig{})
+		cache := newIndexCache(indexCacheConfig{})
 		p := newDocRouter(cache, 0)
 		require.NotNil(t, p)
 		require.InDelta(t, defaultDecayFactor, p.decay, 0.001)
@@ -370,7 +370,7 @@ func TestNewDocRouter_InvalidDecay(t *testing.T) {
 
 	t.Run("negative decay uses default", func(t *testing.T) {
 		t.Parallel()
-		cache := newIndexSlotCache(indexSlotCacheConfig{})
+		cache := newIndexCache(indexCacheConfig{})
 		p := newDocRouter(cache, -0.5)
 		require.NotNil(t, p)
 		require.InDelta(t, defaultDecayFactor, p.decay, 0.001)
@@ -378,7 +378,7 @@ func TestNewDocRouter_InvalidDecay(t *testing.T) {
 
 	t.Run("decay >= 1 uses default", func(t *testing.T) {
 		t.Parallel()
-		cache := newIndexSlotCache(indexSlotCacheConfig{})
+		cache := newIndexCache(indexCacheConfig{})
 		p := newDocRouter(cache, 1.0)
 		require.NotNil(t, p)
 		require.InDelta(t, defaultDecayFactor, p.decay, 0.001)
@@ -386,7 +386,7 @@ func TestNewDocRouter_InvalidDecay(t *testing.T) {
 
 	t.Run("decay > 1 uses default", func(t *testing.T) {
 		t.Parallel()
-		cache := newIndexSlotCache(indexSlotCacheConfig{})
+		cache := newIndexCache(indexCacheConfig{})
 		p := newDocRouter(cache, 1.5)
 		require.NotNil(t, p)
 		require.InDelta(t, defaultDecayFactor, p.decay, 0.001)
@@ -413,7 +413,7 @@ func TestDocRouterEval_ShardExactPath(t *testing.T) {
 	t.Parallel()
 
 	// Create a cache with shard-exact routing enabled.
-	cache := newIndexSlotCache(indexSlotCacheConfig{
+	cache := newIndexCache(indexCacheConfig{
 		minFanOut: 1,
 		maxFanOut: 32,
 	})
@@ -439,8 +439,8 @@ func TestDocRouterEval_ShardExactPath(t *testing.T) {
 	err := p.DiscoveryUpdate(conns, nil, nil)
 	require.NoError(t, err)
 
-	// Set up shard placement data on the index slot.
-	slot := cache.getOrCreate("my-index")
+	// Set up shard placement data on the index entry.
+	entry := cache.getOrCreate("my-index")
 	sm := &indexShardMap{
 		NumberOfPrimaryShards: 3,
 		RoutingNumShards:      384, // 3 * 128 (typical routing factor)
@@ -450,7 +450,7 @@ func TestDocRouterEval_ShardExactPath(t *testing.T) {
 			2: {Primary: "node2", Replicas: []string{"node0"}},
 		},
 	}
-	slot.shardMap.Store(sm)
+	entry.shardMap.Store(sm)
 
 	// Store shard node name data for rendezvous partitioning.
 	nodeNames := map[string]*shardNodeInfo{
@@ -458,7 +458,7 @@ func TestDocRouterEval_ShardExactPath(t *testing.T) {
 		"node1": {Primaries: 1, Replicas: 1},
 		"node2": {Primaries: 1, Replicas: 1},
 	}
-	slot.shardNodeNames.Store(&nodeNames)
+	entry.shardNodeNames.Store(&nodeNames)
 
 	req, err := http.NewRequest(http.MethodGet, "/my-index/_doc/test-doc-123", nil)
 	require.NoError(t, err)
@@ -491,7 +491,7 @@ func TestDocRouterEval_ShardExactWithObserver(t *testing.T) {
 	t.Parallel()
 
 	// Create a cache with shard-exact routing enabled.
-	cache := newIndexSlotCache(indexSlotCacheConfig{
+	cache := newIndexCache(indexCacheConfig{
 		minFanOut: 1,
 		maxFanOut: 32,
 	})
@@ -523,7 +523,7 @@ func TestDocRouterEval_ShardExactWithObserver(t *testing.T) {
 	p.observer.Store(&obsIface)
 
 	// Set up shard placement data.
-	slot := cache.getOrCreate("my-index")
+	entry := cache.getOrCreate("my-index")
 	sm := &indexShardMap{
 		NumberOfPrimaryShards: 3,
 		RoutingNumShards:      384,
@@ -533,14 +533,14 @@ func TestDocRouterEval_ShardExactWithObserver(t *testing.T) {
 			2: {Primary: "node2", Replicas: []string{"node0"}},
 		},
 	}
-	slot.shardMap.Store(sm)
+	entry.shardMap.Store(sm)
 
 	nodeNames := map[string]*shardNodeInfo{
 		"node0": {Primaries: 1, Replicas: 1},
 		"node1": {Primaries: 1, Replicas: 1},
 		"node2": {Primaries: 1, Replicas: 1},
 	}
-	slot.shardNodeNames.Store(&nodeNames)
+	entry.shardNodeNames.Store(&nodeNames)
 
 	req, err := http.NewRequest(http.MethodGet, "/my-index/_doc/test-doc-123", nil)
 	require.NoError(t, err)

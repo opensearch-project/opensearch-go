@@ -269,8 +269,8 @@ func (r *PolicyChain) childPolicies() []Policy {
 	return r.policies
 }
 
-// smoothedMaxBucketForIndex walks the policy tree to find the index slot cache,
-// looks up the slot, and returns the current smoothed max RTT bucket. Returns 0
+// smoothedMaxBucketForIndex walks the policy tree to find the index cache,
+// looks up the entry, and returns the current smoothed max RTT bucket. Returns 0
 // if no scoring data exists for the index.
 func (r *PolicyChain) smoothedMaxBucketForIndex(indexName string) float64 {
 	if indexName == "" {
@@ -278,10 +278,10 @@ func (r *PolicyChain) smoothedMaxBucketForIndex(indexName string) float64 {
 	}
 	for _, p := range r.policies {
 		if cache := findRouterCache(p); cache != nil {
-			if slot := cache.slotFor(indexName); slot != nil {
-				return slot.loadSmoothedMaxBucket()
+			if entry := cache.entryFor(indexName); entry != nil {
+				return entry.loadSmoothedMaxBucket()
 			}
-			// Cache found but no slot for this index. Since all scored
+			// Cache found but no entry for this index. Since all scored
 			// policies share the same cache, no point checking further.
 			return 0
 		}

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// --- decayCounter benchmarks (used by indexSlot.requestDecay) ---
+// --- decayCounter benchmarks (used by indexEntry.requestDecay) ---
 
 func BenchmarkDecayCounter(b *testing.B) {
 	b.Run("Add", func(b *testing.B) {

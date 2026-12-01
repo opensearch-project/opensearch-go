@@ -22,7 +22,7 @@ import (
 
 func TestDocRouterStubs(t *testing.T) {
 	t.Parallel()
-	cache := newIndexSlotCache(indexSlotCacheConfig{
+	cache := newIndexCache(indexCacheConfig{
 		minFanOut:   1,
 		maxFanOut:   4,
 		decayFactor: defaultDecayFactor,
@@ -49,7 +49,7 @@ func TestDocRouterStubs(t *testing.T) {
 
 func TestIndexRouterStubs(t *testing.T) {
 	t.Parallel()
-	p := newIndexRouter(indexSlotCacheConfig{
+	p := newIndexRouter(indexCacheConfig{
 		minFanOut:   1,
 		maxFanOut:   4,
 		decayFactor: defaultDecayFactor,
@@ -77,7 +77,7 @@ func TestIndexRouterStubs(t *testing.T) {
 func TestPoolRouterStubs(t *testing.T) {
 	t.Parallel()
 	inner := NewRoundRobinPolicy()
-	cache := newIndexSlotCache(indexSlotCacheConfig{
+	cache := newIndexCache(indexCacheConfig{
 		minFanOut:   1,
 		maxFanOut:   4,
 		decayFactor: defaultDecayFactor,
@@ -159,7 +159,7 @@ func TestRolePolicyStubs(t *testing.T) {
 func TestSetEnvOverride_AllPolicies(t *testing.T) {
 	t.Parallel()
 
-	cache := newIndexSlotCache(indexSlotCacheConfig{
+	cache := newIndexCache(indexCacheConfig{
 		minFanOut:   1,
 		maxFanOut:   4,
 		decayFactor: defaultDecayFactor,
@@ -175,7 +175,7 @@ func TestSetEnvOverride_AllPolicies(t *testing.T) {
 			func(_ context.Context, _ *http.Request) bool { return true },
 			NewNullPolicy(), nil,
 		).(*IfEnabledPolicy),
-		"IndexRouter": newIndexRouter(indexSlotCacheConfig{minFanOut: 1, maxFanOut: 4, decayFactor: defaultDecayFactor}),
+		"IndexRouter": newIndexRouter(indexCacheConfig{minFanOut: 1, maxFanOut: 4, decayFactor: defaultDecayFactor}),
 		"MuxPolicy":   NewMuxPolicy(nil).(*MuxPolicy),
 		"poolRouter":  &poolRouter{inner: NewNullPolicy(), cache: cache},
 	}

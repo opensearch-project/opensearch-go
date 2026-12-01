@@ -14,12 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNewIndexSlotCache(t *testing.T) {
+func TestNewIndexCache(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name       string
-		cfg        indexSlotCacheConfig
+		cfg        indexCacheConfig
 		wantMin    int
 		wantMax    int
 		wantTTL    time.Duration
@@ -33,20 +33,20 @@ func TestNewIndexSlotCache(t *testing.T) {
 		},
 		{
 			name: "custom values preserved",
-			cfg: indexSlotCacheConfig{
+			cfg: indexCacheConfig{
 				minFanOut: 3, maxFanOut: 10, idleEvictionTTL: 5 * time.Minute, decayFactor: 0.99, fanOutPerReq: 100,
 			},
 			wantMin: 3, wantMax: 10, wantTTL: 5 * time.Minute, wantDecay: 0.99, wantPerReq: 100,
 		},
 		{
 			name:    "a decay above 1 is clamped to the default",
-			cfg:     indexSlotCacheConfig{decayFactor: 1.5},
+			cfg:     indexCacheConfig{decayFactor: 1.5},
 			wantMin: defaultMinFanOut, wantMax: defaultMaxFanOut, wantTTL: defaultIdleEvictionTTL,
 			wantDecay: defaultDecayFactor, wantPerReq: defaultFanOutPerRequest,
 		},
 		{
 			name:    "a negative decay is clamped to the default",
-			cfg:     indexSlotCacheConfig{decayFactor: -0.5},
+			cfg:     indexCacheConfig{decayFactor: -0.5},
 			wantMin: defaultMinFanOut, wantMax: defaultMaxFanOut, wantTTL: defaultIdleEvictionTTL,
 			wantDecay: defaultDecayFactor, wantPerReq: defaultFanOutPerRequest,
 		},
@@ -55,7 +55,7 @@ func TestNewIndexSlotCache(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			c := newIndexSlotCache(tt.cfg)
+			c := newIndexCache(tt.cfg)
 			require.Equal(t, tt.wantMin, c.minFanOut)
 			require.Equal(t, tt.wantMax, c.maxFanOut)
 			require.Equal(t, tt.wantTTL, c.idleEvictionTTL)
@@ -65,151 +65,151 @@ func TestNewIndexSlotCache(t *testing.T) {
 	}
 }
 
-func TestIndexSlotCacheGetOrCreate(t *testing.T) {
+func TestIndexCacheGetOrCreate(t *testing.T) {
 	t.Parallel()
 
-	t.Run("creates new slot", func(t *testing.T) {
+	t.Run("creates new entry", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{})
+		c := newIndexCache(indexCacheConfig{})
 
-		slot := c.getOrCreate("test-index")
-		require.NotNil(t, slot)
-		require.Equal(t, int32(defaultMinFanOut), slot.fanOut.Load())
-		require.Greater(t, slot.requestDecay.load(), 0.0, "should have been incremented")
+		entry := c.getOrCreate("test-index")
+		require.NotNil(t, entry)
+		require.Equal(t, int32(defaultMinFanOut), entry.fanOut.Load())
+		require.Greater(t, entry.requestDecay.load(), 0.0, "should have been incremented")
 	})
 
-	t.Run("returns existing slot", func(t *testing.T) {
+	t.Run("returns existing entry", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{})
+		c := newIndexCache(indexCacheConfig{})
 
-		slot1 := c.getOrCreate("test-index")
-		slot2 := c.getOrCreate("test-index")
-		require.Same(t, slot1, slot2, "should return the same slot object")
+		entry1 := c.getOrCreate("test-index")
+		entry2 := c.getOrCreate("test-index")
+		require.Same(t, entry1, entry2, "should return the same entry object")
 
 		// Decay counter should have been incremented twice (once per getOrCreate).
-		require.Greater(t, slot1.requestDecay.load(), 1.5, "should have 2 increments")
+		require.Greater(t, entry1.requestDecay.load(), 1.5, "should have 2 increments")
 	})
 
 	t.Run("clears idle state on access", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{})
+		c := newIndexCache(indexCacheConfig{})
 
-		slot := c.getOrCreate("test-index")
+		entry := c.getOrCreate("test-index")
 		// Simulate idle state.
-		slot.idleSince.Store(time.Now().UnixNano())
+		entry.idleSince.Store(time.Now().UnixNano())
 
 		// Access should clear idle.
 		c.getOrCreate("test-index")
-		require.Equal(t, int64(0), slot.idleSince.Load(), "should clear idle on access")
+		require.Equal(t, int64(0), entry.idleSince.Load(), "should clear idle on access")
 	})
 
 	t.Run("concurrent creation safety", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{})
+		c := newIndexCache(indexCacheConfig{})
 
 		const goroutines = 20
-		slots := make([]*indexSlot, goroutines)
+		entries := make([]*indexEntry, goroutines)
 		var wg sync.WaitGroup
 		wg.Add(goroutines)
 
 		for i := range goroutines {
 			go func(idx int) {
 				defer wg.Done()
-				slots[idx] = c.getOrCreate("contended-index")
+				entries[idx] = c.getOrCreate("contended-index")
 			}(i)
 		}
 		wg.Wait()
 
-		// All goroutines should get the same slot.
+		// All goroutines should get the same entry.
 		for i := 1; i < goroutines; i++ {
-			require.Same(t, slots[0], slots[i], "all goroutines should share the same slot")
+			require.Same(t, entries[0], entries[i], "all goroutines should share the same entry")
 		}
 	})
 }
 
-// TestIndexSlotCacheRegister: register gives an index a slot without counting a
+// TestIndexCacheRegister: register gives an index an entry without counting a
 // request against it, and callers racing to register or use the same index all
-// end up with the one slot.
-func TestIndexSlotCacheRegister(t *testing.T) {
+// end up with the one entry.
+func TestIndexCacheRegister(t *testing.T) {
 	t.Parallel()
 
-	t.Run("creates a slot that has seen no request", func(t *testing.T) {
+	t.Run("creates an entry that has seen no request", func(t *testing.T) {
 		t.Parallel()
 
-		c := newIndexSlotCache(indexSlotCacheConfig{minFanOut: 3})
+		c := newIndexCache(indexCacheConfig{minFanOut: 3})
 
-		slot := c.register("idx")
-		require.NotNil(t, slot)
-		require.EqualValues(t, 3, slot.fanOut.Load())
-		require.InDelta(t, 0.0, slot.requestDecay.load(), 1e-9)
-		require.Same(t, slot, c.slotFor("idx"), "the slot is the cache's slot for the index")
+		entry := c.register("idx")
+		require.NotNil(t, entry)
+		require.EqualValues(t, 3, entry.fanOut.Load())
+		require.InDelta(t, 0.0, entry.requestDecay.load(), 1e-9)
+		require.Same(t, entry, c.entryFor("idx"), "the entry is the cache's entry for the index")
 	})
 
-	t.Run("an existing slot keeps its request count", func(t *testing.T) {
+	t.Run("an existing entry keeps its request count", func(t *testing.T) {
 		t.Parallel()
 
-		c := newIndexSlotCache(indexSlotCacheConfig{})
-		slot := c.getOrCreate("idx")
-		before := slot.requestDecay.load()
+		c := newIndexCache(indexCacheConfig{})
+		entry := c.getOrCreate("idx")
+		before := entry.requestDecay.load()
 
-		require.Same(t, slot, c.register("idx"))
-		require.InDelta(t, before, slot.requestDecay.load(), 1e-9, "register is not a request")
+		require.Same(t, entry, c.register("idx"))
+		require.InDelta(t, before, entry.requestDecay.load(), 1e-9, "register is not a request")
 	})
 
-	t.Run("indexes have slots of their own", func(t *testing.T) {
+	t.Run("indexes have entries of their own", func(t *testing.T) {
 		t.Parallel()
 
-		c := newIndexSlotCache(indexSlotCacheConfig{})
+		c := newIndexCache(indexCacheConfig{})
 		require.NotSame(t, c.register("a"), c.register("b"))
 	})
 
-	t.Run("concurrent register and use share one slot", func(t *testing.T) {
+	t.Run("concurrent register and use share one entry", func(t *testing.T) {
 		t.Parallel()
 
 		const (
 			registrars = 16
 			users      = 16
 		)
-		c := newIndexSlotCache(indexSlotCacheConfig{})
+		c := newIndexCache(indexCacheConfig{})
 
 		start := make(chan struct{})
-		slots := make([]*indexSlot, registrars+users)
+		entries := make([]*indexEntry, registrars+users)
 
 		var wg sync.WaitGroup
 		for i := range registrars + users {
 			wg.Go(func() {
 				<-start
 				if i < registrars {
-					slots[i] = c.register("contended-index")
+					entries[i] = c.register("contended-index")
 				} else {
-					slots[i] = c.getOrCreate("contended-index")
+					entries[i] = c.getOrCreate("contended-index")
 				}
 			})
 		}
 		close(start)
 		wg.Wait()
 
-		for _, slot := range slots {
-			require.Same(t, slots[0], slot, "every caller shares the same slot")
+		for _, entry := range entries {
+			require.Same(t, entries[0], entry, "every caller shares the same entry")
 		}
 
-		// Each getOrCreate counted one request on the shared slot, whichever of
+		// Each getOrCreate counted one request on the shared entry, whichever of
 		// them created it, and no register counted any.
 		var want float64
 		for range users {
 			want = want*c.decayFactor + 1
 		}
-		require.InDelta(t, want, slots[0].requestDecay.load(), 1e-6)
+		require.InDelta(t, want, entries[0].requestDecay.load(), 1e-6)
 	})
 }
 
-func TestIndexSlotCacheEffectiveFanOut(t *testing.T) {
+func TestIndexCacheEffectiveFanOut(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name string
-		cfg  indexSlotCacheConfig
-		// shardNodeCount and requestDecay are stored on the slot when non-zero.
+		cfg  indexCacheConfig
+		// shardNodeCount and requestDecay are stored on the entry when non-zero.
 		shardNodeCount int32
 		requestDecay   float64
 		index          string
@@ -217,27 +217,27 @@ func TestIndexSlotCacheEffectiveFanOut(t *testing.T) {
 		want           int
 	}{
 		{
-			name: "per-index override wins", cfg: indexSlotCacheConfig{overrides: map[string]int{"special": 5}},
+			name: "per-index override wins", cfg: indexCacheConfig{overrides: map[string]int{"special": 5}},
 			index: "special", active: 100, want: 5,
 		},
 		{
-			name: "override clamped to active nodes", cfg: indexSlotCacheConfig{overrides: map[string]int{"special": 10}},
+			name: "override clamped to active nodes", cfg: indexCacheConfig{overrides: map[string]int{"special": 10}},
 			index: "special", active: 3, want: 3,
 		},
-		{name: "shard floor raises fan-out", cfg: indexSlotCacheConfig{minFanOut: 1}, shardNodeCount: 4, index: "idx", active: 10, want: 4},
+		{name: "shard floor raises fan-out", cfg: indexCacheConfig{minFanOut: 1}, shardNodeCount: 4, index: "idx", active: 10, want: 4},
 		{
-			name: "shard floor capped by maxFanOut", cfg: indexSlotCacheConfig{minFanOut: 1, maxFanOut: 8},
+			name: "shard floor capped by maxFanOut", cfg: indexCacheConfig{minFanOut: 1, maxFanOut: 8},
 			shardNodeCount: 100, index: "idx", active: 200, want: 8,
 		},
 		{name: "default maxFanOut caps pathological shard count", shardNodeCount: 100, index: "idx", active: 200, want: defaultMaxFanOut},
 		{
 			// A decay of 500 at 100 per request gives a rate fan-out of 6.
-			name: "maxFanOut caps result", cfg: indexSlotCacheConfig{maxFanOut: 3, fanOutPerReq: 100},
+			name: "maxFanOut caps result", cfg: indexCacheConfig{maxFanOut: 3, fanOutPerReq: 100},
 			requestDecay: 500, index: "idx", active: 100, want: 3,
 		},
 		{
 			// 500/100 + 1 = 6.
-			name: "rate-driven fan-out from decay counter", cfg: indexSlotCacheConfig{fanOutPerReq: 100, minFanOut: 1},
+			name: "rate-driven fan-out from decay counter", cfg: indexCacheConfig{fanOutPerReq: 100, minFanOut: 1},
 			requestDecay: 500, index: "idx", active: 20, want: 6,
 		},
 	}
@@ -245,16 +245,16 @@ func TestIndexSlotCacheEffectiveFanOut(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			c := newIndexSlotCache(tt.cfg)
-			slot := &indexSlot{}
+			c := newIndexCache(tt.cfg)
+			entry := &indexEntry{}
 			if tt.shardNodeCount != 0 {
-				slot.shardNodeCount.Store(tt.shardNodeCount)
+				entry.shardNodeCount.Store(tt.shardNodeCount)
 			}
 			if tt.requestDecay != 0 {
-				slot.requestDecay.store(tt.requestDecay)
+				entry.requestDecay.store(tt.requestDecay)
 			}
 
-			require.Equal(t, tt.want, c.effectiveFanOut(slot, tt.index, tt.active))
+			require.Equal(t, tt.want, c.effectiveFanOut(entry, tt.index, tt.active))
 		})
 	}
 }
@@ -282,13 +282,13 @@ func TestClampFanOut(t *testing.T) {
 	}
 }
 
-func TestIndexSlotCacheUpdateFromDiscovery(t *testing.T) {
+func TestIndexCacheUpdateFromDiscovery(t *testing.T) {
 	t.Parallel()
 
 	t.Run("updates shard placement", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{})
-		slot := c.getOrCreate("my-index")
+		c := newIndexCache(indexCacheConfig{})
+		entry := c.getOrCreate("my-index")
 
 		shardPlacement := map[string]*indexShardPlacement{
 			"my-index": {Nodes: map[string]*shardNodeInfo{
@@ -300,32 +300,32 @@ func TestIndexSlotCacheUpdateFromDiscovery(t *testing.T) {
 
 		c.updateFromDiscovery(shardPlacement, 10, time.Now())
 
-		require.Equal(t, int32(3), slot.shardNodeCount.Load())
-		ids := slot.shardNodeNameSet()
+		require.Equal(t, int32(3), entry.shardNodeCount.Load())
+		ids := entry.shardNodeNameSet()
 		require.Len(t, ids, 3)
 		require.Contains(t, ids, "node1")
 	})
 
 	t.Run("nil shard placement preserves existing data", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{})
-		slot := c.getOrCreate("my-index")
-		slot.shardNodeCount.Store(5)
+		c := newIndexCache(indexCacheConfig{})
+		entry := c.getOrCreate("my-index")
+		entry.shardNodeCount.Store(5)
 
 		c.updateFromDiscovery(nil, 10, time.Now())
-		require.Equal(t, int32(5), slot.shardNodeCount.Load())
+		require.Equal(t, int32(5), entry.shardNodeCount.Load())
 	})
 
 	t.Run("evicts idle entries", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{
+		c := newIndexCache(indexCacheConfig{
 			idleEvictionTTL: 1 * time.Millisecond,
 		})
 
-		slot := c.getOrCreate("idle-index")
+		entry := c.getOrCreate("idle-index")
 		// Set counter near zero and mark idle in the past.
-		slot.requestDecay.store(0.1)
-		slot.idleSince.Store(time.Now().Add(-1 * time.Hour).UnixNano())
+		entry.requestDecay.store(0.1)
+		entry.idleSince.Store(time.Now().Add(-1 * time.Hour).UnixNano())
 
 		c.updateFromDiscovery(nil, 10, time.Now())
 
@@ -336,12 +336,12 @@ func TestIndexSlotCacheUpdateFromDiscovery(t *testing.T) {
 
 	t.Run("active entries not evicted", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{
+		c := newIndexCache(indexCacheConfig{
 			idleEvictionTTL: 1 * time.Millisecond,
 		})
 
-		slot := c.getOrCreate("active-index")
-		slot.requestDecay.store(100.0) // Clearly active
+		entry := c.getOrCreate("active-index")
+		entry.requestDecay.store(100.0) // Clearly active
 
 		c.updateFromDiscovery(nil, 10, time.Now())
 
@@ -351,11 +351,11 @@ func TestIndexSlotCacheUpdateFromDiscovery(t *testing.T) {
 
 	t.Run("deleted index clears shard data", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{})
-		slot := c.getOrCreate("deleted-index")
-		slot.shardNodeCount.Store(3)
+		c := newIndexCache(indexCacheConfig{})
+		entry := c.getOrCreate("deleted-index")
+		entry.shardNodeCount.Store(3)
 		nodeIDs := map[string]*shardNodeInfo{"n1": {Primaries: 1}, "n2": {Replicas: 1}, "n3": {Primaries: 1, Replicas: 1}}
-		slot.shardNodeNames.Store(&nodeIDs)
+		entry.shardNodeNames.Store(&nodeIDs)
 
 		// Discovery returns data without this index.
 		shardPlacement := map[string]*indexShardPlacement{
@@ -365,17 +365,17 @@ func TestIndexSlotCacheUpdateFromDiscovery(t *testing.T) {
 		}
 		c.updateFromDiscovery(shardPlacement, 10, time.Now())
 
-		require.Equal(t, int32(0), slot.shardNodeCount.Load())
-		require.Nil(t, slot.shardNodeNameSet())
+		require.Equal(t, int32(0), entry.shardNodeCount.Load())
+		require.Nil(t, entry.shardNodeNameSet())
 	})
 }
 
-// TestIndexSlotCacheShardMapMerge covers the merge semantics of updateFromDiscovery
+// TestIndexCacheShardMapMerge covers the merge semantics of updateFromDiscovery
 // for the per-shard placement map: a new partial /_cat/shards response (e.g. during
 // a relocation window where source/destination rows are skipped) must not clobber
 // shards from a previously-complete cached map, while a genuine shrink in primary
 // count must drop unreachable old entries.
-func TestIndexSlotCacheShardMapMerge(t *testing.T) {
+func TestIndexCacheShardMapMerge(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -492,15 +492,15 @@ func TestIndexSlotCacheShardMapMerge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			c := newIndexSlotCache(indexSlotCacheConfig{})
-			slot := c.getOrCreate("idx")
+			c := newIndexCache(indexCacheConfig{})
+			entry := c.getOrCreate("idx")
 			if tt.prior != nil {
-				slot.shardMap.Store(tt.prior)
+				entry.shardMap.Store(tt.prior)
 			}
 
 			c.updateFromDiscovery(map[string]*indexShardPlacement{"idx": tt.incoming}, 10, time.Now())
 
-			sm := slot.shardMap.Load()
+			sm := entry.shardMap.Load()
 			require.NotNil(t, sm)
 			require.Equal(t, tt.wantPrims, sm.NumberOfPrimaryShards)
 			require.Len(t, sm.Shards, tt.wantCount)
@@ -519,29 +519,29 @@ func TestIndexSlotCacheShardMapMerge(t *testing.T) {
 	}
 }
 
-func TestIndexSlotShardNodeNameSet(t *testing.T) {
+func TestIndexEntryShardNodeNameSet(t *testing.T) {
 	t.Parallel()
 
 	t.Run("nil pointer returns nil", func(t *testing.T) {
 		t.Parallel()
-		slot := &indexSlot{}
-		require.Nil(t, slot.shardNodeNameSet())
+		entry := &indexEntry{}
+		require.Nil(t, entry.shardNodeNameSet())
 	})
 
 	t.Run("returns stored set", func(t *testing.T) {
 		t.Parallel()
-		slot := &indexSlot{}
+		entry := &indexEntry{}
 		ids := map[string]*shardNodeInfo{"a": {Replicas: 1}, "b": {Primaries: 1}}
-		slot.shardNodeNames.Store(&ids)
+		entry.shardNodeNames.Store(&ids)
 
-		got := slot.shardNodeNameSet()
+		got := entry.shardNodeNameSet()
 		require.Len(t, got, 2)
 		require.Contains(t, got, "a")
 		require.Contains(t, got, "b")
 	})
 }
 
-func TestIndexSlotShardNodeInfoFor(t *testing.T) {
+func TestIndexEntryShardNodeInfoFor(t *testing.T) {
 	t.Parallel()
 
 	stored := map[string]*shardNodeInfo{
@@ -552,7 +552,7 @@ func TestIndexSlotShardNodeInfoFor(t *testing.T) {
 
 	tests := []struct {
 		name string
-		// stored is the slot's node info; nil leaves the slot without any.
+		// stored is the entry's node info; nil leaves the entry without any.
 		stored map[string]*shardNodeInfo
 		node   string
 		want   *shardNodeInfo
@@ -567,12 +567,12 @@ func TestIndexSlotShardNodeInfoFor(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			slot := &indexSlot{}
+			entry := &indexEntry{}
 			if tt.stored != nil {
-				slot.shardNodeNames.Store(&tt.stored)
+				entry.shardNodeNames.Store(&tt.stored)
 			}
 
-			got := slot.shardNodeInfoFor(tt.node)
+			got := entry.shardNodeInfoFor(tt.node)
 			if tt.want == nil {
 				require.Nil(t, got)
 				return
@@ -584,7 +584,7 @@ func TestIndexSlotShardNodeInfoFor(t *testing.T) {
 	}
 }
 
-func TestIndexSlotCacheCompaction(t *testing.T) {
+func TestIndexCacheCompaction(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -601,15 +601,15 @@ func TestIndexSlotCacheCompaction(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			c := newIndexSlotCache(indexSlotCacheConfig{
+			c := newIndexCache(indexCacheConfig{
 				idleEvictionTTL: 1 * time.Millisecond,
 			})
 
 			// Create 10 entries to establish a high-water mark.
 			for i := range 10 {
 				name := "index-" + string(rune('a'+i))
-				slot := c.getOrCreate(name)
-				slot.requestDecay.store(100.0) // active
+				entry := c.getOrCreate(name)
+				entry.requestDecay.store(100.0) // active
 			}
 
 			// First discovery: establishes HWM = 10.
@@ -623,9 +623,9 @@ func TestIndexSlotCacheCompaction(t *testing.T) {
 				if evicted >= tt.evict {
 					return false
 				}
-				slot := value.(*indexSlot)
-				slot.requestDecay.store(0.1)
-				slot.idleSince.Store(time.Now().Add(-1 * time.Hour).UnixNano())
+				entry := value.(*indexEntry)
+				entry.requestDecay.store(0.1)
+				entry.idleSince.Store(time.Now().Add(-1 * time.Hour).UnixNano())
 				evicted++
 				return true
 			})
@@ -658,30 +658,30 @@ func TestIndexSlotCacheCompaction(t *testing.T) {
 
 	t.Run("getOrCreate works after compaction", func(t *testing.T) {
 		t.Parallel()
-		c := newIndexSlotCache(indexSlotCacheConfig{
+		c := newIndexCache(indexCacheConfig{
 			idleEvictionTTL: 1 * time.Millisecond,
 		})
 
 		// Create 10 entries, establish HWM.
 		for i := range 10 {
 			name := "index-" + string(rune('a'+i))
-			slot := c.getOrCreate(name)
-			slot.requestDecay.store(100.0)
+			entry := c.getOrCreate(name)
+			entry.requestDecay.store(100.0)
 		}
 		c.updateFromDiscovery(nil, 10, time.Now())
 
 		// Evict all 10 (leaving 0). Triggers compaction.
 		c.entries.Load().Range(func(_, value any) bool {
-			slot := value.(*indexSlot)
-			slot.requestDecay.store(0.1)
-			slot.idleSince.Store(time.Now().Add(-1 * time.Hour).UnixNano())
+			entry := value.(*indexEntry)
+			entry.requestDecay.store(0.1)
+			entry.idleSince.Store(time.Now().Add(-1 * time.Hour).UnixNano())
 			return true
 		})
 		c.updateFromDiscovery(nil, 10, time.Now())
 
 		// getOrCreate should work on the fresh map.
-		slot := c.getOrCreate("new-index")
-		require.NotNil(t, slot)
-		require.Greater(t, slot.requestDecay.load(), 0.0)
+		entry := c.getOrCreate("new-index")
+		require.NotNil(t, entry)
+		require.Greater(t, entry.requestDecay.load(), 0.0)
 	})
 }
