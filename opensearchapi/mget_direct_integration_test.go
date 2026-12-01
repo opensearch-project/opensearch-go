@@ -440,13 +440,13 @@ func TestMGetDirectAnswersAsTheCoordinatorDoes(t *testing.T) {
 					require.NoError(t, json.Unmarshal(got.Inspect().Response.RawBody(), &gotRaw))
 					require.Len(t, gotRaw.Docs, len(wantRaw.Docs))
 					for i := range wantRaw.Docs {
-						require.JSONEq(t, string(wantRaw.Docs[i]), string(gotRaw.Docs[i]), "document %d (%s)", i, ops[i].ID)
+						require.JSONEq(t, string(wantRaw.Docs[i]), string(gotRaw.Docs[i]), "document %d (%q)", i, ops[i].ID)
 					}
 
 					for i := range indexed {
 						doc, err := got.Docs[i].GetResult()
 						require.NoError(t, err)
-						require.True(t, doc.Found, "unrefreshed document %s is found by a realtime read", doc.ID)
+						require.True(t, doc.Found, "unrefreshed document %q is found by a realtime read", doc.ID)
 					}
 
 					done := recorder.last(t)
