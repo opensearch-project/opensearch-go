@@ -209,19 +209,19 @@ func TestConnScoreSelect_WarmupGating(t *testing.T) {
 
 		candidates := []*Connection{warming, warmed}
 
-		// Create a minimal index slot for connScoreSelect.
-		slot := &indexSlot{}
+		// Create a minimal index entry for connScoreSelect.
+		entry := &indexEntry{}
 		shardInfo := map[string]*shardNodeInfo{
 			"warmed":  {Replicas: 1},
 			"warming": {Replicas: 1},
 		}
-		slot.shardNodeNames.Store(&shardInfo)
+		entry.shardNodeNames.Store(&shardInfo)
 
 		// With equal scores, the warmed connection should be selected
 		// because connScoreSelect tries in score order and picks the
 		// first non-warming candidate.
 		scores := make([]float64, 2)
-		best := connScoreSelect(candidates, slot, nil, &shardCostForReads, "", true, scores, nil, nil, 0, nil)
+		best := connScoreSelect(candidates, entry, nil, &shardCostForReads, "", true, scores, nil, nil, 0, nil)
 		require.Equal(t, warmed, best,
 			"warmed connection should be preferred over warming")
 	})
@@ -241,19 +241,19 @@ func TestConnScoreSelect_WarmupGating(t *testing.T) {
 		connB.startWarmup(8, 8)
 
 		candidates := []*Connection{connA, connB}
-		slot := &indexSlot{}
+		entry := &indexEntry{}
 		shardInfo := map[string]*shardNodeInfo{
 			"nodeA": {Replicas: 1},
 			"nodeB": {Replicas: 1},
 		}
-		slot.shardNodeNames.Store(&shardInfo)
+		entry.shardNodeNames.Store(&shardInfo)
 
 		// Run enough rounds for warmup to advance. connScoreSelect should
 		// eventually accept a warming candidate (via tryWarmupSkip).
 		accepted := 0
 		for range 50 {
 			scores := make([]float64, 2)
-			best := connScoreSelect(candidates, slot, nil, &shardCostForReads, "", true, scores, nil, nil, 0, nil)
+			best := connScoreSelect(candidates, entry, nil, &shardCostForReads, "", true, scores, nil, nil, 0, nil)
 			require.NotNil(t, best, "should always return a candidate")
 			accepted++
 		}

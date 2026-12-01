@@ -22,8 +22,8 @@ import (
 //	go test -run '^$' -bench 'BenchmarkCalcMultiKeyCost' -benchmem ./opensearchtransport/
 func BenchmarkCalcMultiKeyCost(b *testing.B) {
 	sm := shardMap5x6()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	conns := make([]*Connection, 8)
 	for i := range conns {
@@ -56,7 +56,7 @@ func BenchmarkCalcMultiKeyCost(b *testing.B) {
 		b.Run(fmt.Sprintf("keys=%d", numKeys), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), slot, routingValue, conns)
+				candidates, extraCost, _, _ := calcMultiKeyCost(routingFeatures(0), entry, routingValue, conns)
 				candidates.Release()
 				extraCost.Release()
 			}
@@ -67,8 +67,8 @@ func BenchmarkCalcMultiKeyCost(b *testing.B) {
 // BenchmarkCalcSingleKeyCost measures the single-key fast path for comparison.
 func BenchmarkCalcSingleKeyCost(b *testing.B) {
 	sm := shardMap5x6()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	conns := make([]*Connection, 8)
 	for i := range conns {
@@ -86,7 +86,7 @@ func BenchmarkCalcSingleKeyCost(b *testing.B) {
 
 	b.ReportAllocs()
 	for b.Loop() {
-		buf, _, _, _ := calcSingleKeyCost(routingFeatures(0), slot, routingValue, "", conns)
+		buf, _, _, _ := calcSingleKeyCost(routingFeatures(0), entry, routingValue, "", conns)
 		buf.Release()
 	}
 }
@@ -95,8 +95,8 @@ func BenchmarkCalcSingleKeyCost(b *testing.B) {
 // scores buffer.
 func BenchmarkConnScoreSelect(b *testing.B) {
 	sm := shardMap5x6()
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(sm)
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(sm)
 
 	conns := make([]*Connection, 8)
 	for i := range conns {
@@ -114,13 +114,13 @@ func BenchmarkConnScoreSelect(b *testing.B) {
 	for i := range 8 {
 		shardInfo[fmt.Sprintf("n%d", i)] = &shardNodeInfo{Replicas: 1}
 	}
-	slot.shardNodeNames.Store(&shardInfo)
+	entry.shardNodeNames.Store(&shardInfo)
 
 	b.Run("8_candidates_no_extraCost", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			scores := acquireFloats(len(conns))
-			_ = connScoreSelect(conns, slot, nil, &shardCostForReads, "", true,
+			_ = connScoreSelect(conns, entry, nil, &shardCostForReads, "", true,
 				scores.Slice(), nil, nil, 0, nil)
 			scores.Release()
 		}
@@ -138,7 +138,7 @@ func BenchmarkConnScoreSelect(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			scores := acquireFloats(len(conns))
-			_ = connScoreSelect(conns, slot, nil, &shardCostForReads, "", true,
+			_ = connScoreSelect(conns, entry, nil, &shardCostForReads, "", true,
 				scores.Slice(), nil, extraCost, 0, nil)
 			scores.Release()
 		}

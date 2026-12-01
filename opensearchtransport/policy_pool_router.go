@@ -37,7 +37,7 @@ var (
 // passes through transparently.
 type poolRouter struct {
 	inner             Policy
-	cache             *indexSlotCache
+	cache             *indexCache
 	shardCosts        *shardCostMultiplier
 	scoreFunc         connScoreFunc // non-nil for read routes (search, get); nil for write routes
 	poolName          string        // Thread pool name for congestion tracking (e.g., "search", "write")
@@ -69,7 +69,7 @@ func (p *poolRouter) setEnvOverride(enabled bool) {
 // tracking (e.g., "search", "write", "get"); empty string uses the
 // default pool.
 func wrapWithRouter(
-	inner Policy, cache *indexSlotCache,
+	inner Policy, cache *indexCache,
 	costs *shardCostMultiplier, poolName string, scoreFunc connScoreFunc,
 ) Policy {
 	return &poolRouter{
@@ -150,8 +150,8 @@ func (p *poolRouter) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 		return hop, nil
 	}
 
-	// Look up (or create) the index slot for fan-out and shard data.
-	slot := p.cache.getOrCreate(indexName)
+	// Look up (or create) the index entry for fan-out and shard data.
+	entry := p.cache.getOrCreate(indexName)
 
 	// Attempt shard-exact routing. When ?routing=X is present, use it.
 	// Otherwise, for document-level operations, use the docID as the
@@ -169,16 +169,16 @@ func (p *poolRouter) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 	var totalShards int
 	var missErr error
 
-	if !needsShardSetCost(slot, routingValue, keyB) {
-		candidatesBuf, shardNum, shard, missErr = calcSingleKeyCost(p.cache.features, slot, routingValue, keyB, conns)
+	if !needsShardSetCost(entry, routingValue, keyB) {
+		candidatesBuf, shardNum, shard, missErr = calcSingleKeyCost(p.cache.features, entry, routingValue, keyB, conns)
 	} else {
-		candidatesBuf, extraCost, totalShards, missErr = calcMultiKeyCost(p.cache.features, slot, routingValue, conns)
+		candidatesBuf, extraCost, totalShards, missErr = calcMultiKeyCost(p.cache.features, entry, routingValue, conns)
 		shardNum = -1
 	}
 
 	if shardCandidates := candidatesBuf.Slice(); len(shardCandidates) > 0 {
 		scores := acquireFloats(len(shardCandidates))
-		best := connScoreSelect(shardCandidates, slot, shard, p.shardCosts, p.poolName,
+		best := connScoreSelect(shardCandidates, entry, shard, p.shardCosts, p.poolName,
 			loadPoolInfoReady(p.poolInfoReady), scores.Slice(), p.scoreFunc, extraCost.Slice(), totalShards, routeAttemptFrom(ctx))
 		scores.Release()
 		extraCost.Release()
@@ -195,7 +195,7 @@ func (p *poolRouter) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 				totalNodes:          len(conns),
 				candidates:          shardCandidates,
 				best:                best,
-				slot:                slot,
+				entry:               entry,
 				shard:               shard,
 				costs:               p.shardCosts,
 				poolName:            p.poolName,
@@ -218,8 +218,8 @@ func (p *poolRouter) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 	}
 
 	// Rendezvous hash fallback.
-	fanOut := p.cache.effectiveFanOut(slot, indexName, len(conns))
-	shardNodes := slot.shardNodeNameSet()
+	fanOut := p.cache.effectiveFanOut(entry, indexName, len(conns))
+	shardNodes := entry.shardNodeNameSet()
 
 	// Select top-K via rendezvous hash with jitter rotation.
 	bp := getConnSlice(fanOut)
@@ -236,11 +236,11 @@ func (p *poolRouter) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 			maxBucket = b
 		}
 	}
-	slot.updateSmoothedMaxBucket(float64(maxBucket))
+	entry.updateSmoothedMaxBucket(float64(maxBucket))
 
 	// Select best candidate with warmup-aware skip/accept.
 	scores := acquireFloats(len(candidates))
-	best := connScoreSelect(candidates, slot, nil, p.shardCosts, p.poolName,
+	best := connScoreSelect(candidates, entry, nil, p.shardCosts, p.poolName,
 		loadPoolInfoReady(p.poolInfoReady), scores.Slice(), p.scoreFunc, nil, 0, routeAttemptFrom(ctx))
 	scores.Release()
 
@@ -271,7 +271,7 @@ func (p *poolRouter) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 			totalNodes:          len(conns),
 			candidates:          candidates,
 			best:                best,
-			slot:                slot,
+			entry:               entry,
 			costs:               p.shardCosts,
 			poolName:            p.poolName,
 			routingValue:        routingValue,
@@ -445,11 +445,11 @@ func (p *poolRouter) childPolicies() []Policy {
 }
 
 // routerCache implements [routerCacheProvider].
-func (p *poolRouter) routerCache() *indexSlotCache {
+func (p *poolRouter) routerCache() *indexCache {
 	return p.cache
 }
 
-// updateShardPlacement updates the index slot cache with shard placement data
+// updateShardPlacement updates the index cache with shard placement data
 // from the discovery cycle. Called after /_cat/shards returns shard-to-node
 // mappings.
 func (p *poolRouter) updateShardPlacement(shardPlacement map[string]*indexShardPlacement, activeNodeCount int) {

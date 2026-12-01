@@ -97,9 +97,9 @@ func makeTestConn(t *testing.T, urlStr string, id string, rtt time.Duration) *Co
 	return conn
 }
 
-// testIndexSlotCache creates a minimal indexSlotCache suitable for testing.
-func testIndexSlotCache() *indexSlotCache {
-	return newIndexSlotCache(indexSlotCacheConfig{
+// testIndexCache creates a minimal indexCache suitable for testing.
+func testIndexCache() *indexCache {
+	return newIndexCache(indexCacheConfig{
 		minFanOut:    1,
 		maxFanOut:    32,
 		decayFactor:  defaultDecayFactor,
@@ -115,7 +115,7 @@ func TestWrapWithRouter(t *testing.T) {
 	t.Run("creates a valid poolRouter", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapped := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 		require.NotNil(t, wrapped)
 		_, ok := wrapped.(*poolRouter)
@@ -125,7 +125,7 @@ func TestWrapWithRouter(t *testing.T) {
 	t.Run("inner policy accessible via childPolicies", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapped := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 		walker, ok := wrapped.(policyTreeWalker)
 		require.True(t, ok, "wrapper should implement policyTreeWalker")
@@ -137,7 +137,7 @@ func TestWrapWithRouter(t *testing.T) {
 	t.Run("interface compliance policyConfigurable", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapped := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 		_, ok := wrapped.(policyConfigurable)
 		require.True(t, ok, "wrapper should implement policyConfigurable")
@@ -152,7 +152,7 @@ func TestPoolRouterEval(t *testing.T) {
 	t.Run("inner returns nil conn", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{hop: NextHop{}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		req, err := http.NewRequest(http.MethodGet, "/my-index/_search", nil)
@@ -167,7 +167,7 @@ func TestPoolRouterEval(t *testing.T) {
 		t.Parallel()
 		expectedErr := errors.New("inner policy error")
 		inner := &mockPolicy{hop: NextHop{}, err: expectedErr, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		req, err := http.NewRequest(http.MethodGet, "/my-index/_search", nil)
@@ -184,7 +184,7 @@ func TestPoolRouterEval(t *testing.T) {
 		// should return the inner hop as-is.
 		conn := makeTestConn(t, "http://node1:9200", "node1", 500*time.Microsecond)
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		req, err := http.NewRequest(http.MethodGet, "/_cluster/health", nil)
@@ -199,7 +199,7 @@ func TestPoolRouterEval(t *testing.T) {
 		t.Parallel()
 		conn := makeTestConn(t, "http://node1:9200", "node1", 500*time.Microsecond)
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		req, err := http.NewRequest(http.MethodGet, "/", nil)
@@ -220,7 +220,7 @@ func TestPoolRouterEval(t *testing.T) {
 
 		// Inner just needs to return a non-nil conn to signal "I matched".
 		inner := &mockPolicy{hop: NextHop{Conn: conns[0]}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		// Populate the pre-sorted connection list (normally done by DiscoveryUpdate).
@@ -245,7 +245,7 @@ func TestPoolRouterEval(t *testing.T) {
 		t.Parallel()
 		conn := makeTestConn(t, "http://node1:9200", "node1", 500*time.Microsecond)
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		// Do NOT populate sortedConns -- wrapper should fall through.
@@ -260,7 +260,7 @@ func TestPoolRouterEval(t *testing.T) {
 	t.Run("inner returns nil conn passes through", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{hop: NextHop{}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		req, err := http.NewRequest(http.MethodGet, "/my-index/_search", nil)
@@ -279,7 +279,7 @@ func TestPoolRouterEval(t *testing.T) {
 		}
 
 		inner := &mockPolicy{hop: NextHop{Conn: conns[0]}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		// Populate the pre-sorted connection list (normally done by DiscoveryUpdate).
@@ -310,7 +310,7 @@ func TestPoolRouterEval(t *testing.T) {
 		}
 
 		inner := &mockPolicy{hop: NextHop{Conn: conns[0]}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "get", nil)
 
 		w := wrapper.(*poolRouter)
@@ -318,16 +318,16 @@ func TestPoolRouterEval(t *testing.T) {
 		w.mu.sortedConns = append([]*Connection(nil), conns...)
 		w.mu.Unlock()
 
-		// Populate shard map on the index slot.
-		slot := cache.getOrCreate("my-index")
-		slot.shardMap.Store(shardMap3())
+		// Populate shard map on the index entry.
+		entry := cache.getOrCreate("my-index")
+		entry.shardMap.Store(shardMap3())
 		nodeInfo := map[string]*shardNodeInfo{
 			"nodeA": {Primaries: 1, Replicas: 1},
 			"nodeB": {Primaries: 1, Replicas: 1},
 			"nodeC": {Primaries: 1, Replicas: 1},
 		}
-		slot.shardNodeNames.Store(&nodeInfo)
-		slot.shardNodeCount.Store(3)
+		entry.shardNodeNames.Store(&nodeInfo)
+		entry.shardNodeCount.Store(3)
 
 		// GET /my-index/_doc/abc123 with NO ?routing= parameter.
 		// The effective routing key should be "abc123" (the docID).
@@ -357,7 +357,7 @@ func TestPoolRouterEval(t *testing.T) {
 		}
 
 		inner := &mockPolicy{hop: NextHop{Conn: conns[0]}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "get", nil)
 
 		w := wrapper.(*poolRouter)
@@ -365,15 +365,15 @@ func TestPoolRouterEval(t *testing.T) {
 		w.mu.sortedConns = append([]*Connection(nil), conns...)
 		w.mu.Unlock()
 
-		slot := cache.getOrCreate("my-index")
-		slot.shardMap.Store(shardMap3())
+		entry := cache.getOrCreate("my-index")
+		entry.shardMap.Store(shardMap3())
 		nodeInfo := map[string]*shardNodeInfo{
 			"nodeA": {Primaries: 1, Replicas: 1},
 			"nodeB": {Primaries: 1, Replicas: 1},
 			"nodeC": {Primaries: 1, Replicas: 1},
 		}
-		slot.shardNodeNames.Store(&nodeInfo)
-		slot.shardNodeCount.Store(3)
+		entry.shardNodeNames.Store(&nodeInfo)
+		entry.shardNodeCount.Store(3)
 
 		// GET /my-index/_doc/abc123?routing=user42
 		// The explicit routing "user42" -> shard 1 -> nodeB (primary) or nodeC (replica).
@@ -400,7 +400,7 @@ func TestPoolRouterEval(t *testing.T) {
 		// Use a large fan-out (equal to number of connections) to ensure all
 		// nodes are in the candidate set. With equal RTT and no estimated
 		// load, the same best connection should be chosen consistently.
-		cache := newIndexSlotCache(indexSlotCacheConfig{
+		cache := newIndexCache(indexCacheConfig{
 			minFanOut:    3,
 			maxFanOut:    32,
 			decayFactor:  defaultDecayFactor,
@@ -441,7 +441,7 @@ func TestPoolRouterDelegation(t *testing.T) {
 	t.Run("DiscoveryUpdate delegates to inner", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		added := []*Connection{makeTestConn(t, "http://new:9200", "new", time.Millisecond)}
@@ -459,7 +459,7 @@ func TestPoolRouterDelegation(t *testing.T) {
 	t.Run("CheckDead delegates to inner", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
 		err := wrapper.CheckDead(context.Background(), nil)
@@ -470,7 +470,7 @@ func TestPoolRouterDelegation(t *testing.T) {
 	t.Run("IsEnabled delegates to inner", func(t *testing.T) {
 		t.Parallel()
 		innerEnabled := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapperEnabled := wrapWithRouter(innerEnabled, cache, &shardCostForReads, "", nil)
 		require.True(t, wrapperEnabled.IsEnabled())
 
@@ -483,7 +483,7 @@ func TestPoolRouterDelegation(t *testing.T) {
 		t.Parallel()
 		inner := &mockConfigurablePolicy{}
 		inner.enabled = true
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil).(*poolRouter)
 
 		config := policyConfig{
@@ -499,7 +499,7 @@ func TestPoolRouterDelegation(t *testing.T) {
 	t.Run("configurePolicySettings returns nil when inner is not configurable", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil).(*poolRouter)
 
 		config := policyConfig{name: "test-pool"}
@@ -515,11 +515,11 @@ func TestUpdateShardPlacementTree(t *testing.T) {
 
 	t.Run("walks simple tree and updates router cache", func(t *testing.T) {
 		t.Parallel()
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		inner := &mockPolicy{enabled: true}
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
-		// Pre-create an index slot so updateFromDiscovery has something to update.
+		// Pre-create an index entry so updateFromDiscovery has something to update.
 		cache.getOrCreate("my-index")
 
 		shardPlacement := map[string]*indexShardPlacement{
@@ -533,18 +533,18 @@ func TestUpdateShardPlacementTree(t *testing.T) {
 
 		updateShardPlacementTree(wrapper, shardPlacement, 3)
 
-		// Verify the cache was updated by checking the slot's shard node count.
-		slot := cache.getOrCreate("my-index")
-		require.Equal(t, int32(2), slot.shardNodeCount.Load(), "shard node count should be 2")
+		// Verify the cache was updated by checking the entry's shard node count.
+		entry := cache.getOrCreate("my-index")
+		require.Equal(t, int32(2), entry.shardNodeCount.Load(), "shard node count should be 2")
 	})
 
 	t.Run("works with nested PolicyChain to IfEnabledPolicy to wrapper", func(t *testing.T) {
 		t.Parallel()
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		inner := &mockPolicy{enabled: true}
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
-		// Pre-create an index slot.
+		// Pre-create an index entry.
 		cache.getOrCreate("nested-index")
 
 		nullPolicy := NewNullPolicy()
@@ -567,8 +567,8 @@ func TestUpdateShardPlacementTree(t *testing.T) {
 
 		updateShardPlacementTree(chain, shardPlacement, 5)
 
-		slot := cache.getOrCreate("nested-index")
-		require.Equal(t, int32(3), slot.shardNodeCount.Load(), "shard node count should be 3 after tree walk")
+		entry := cache.getOrCreate("nested-index")
+		require.Equal(t, int32(3), entry.shardNodeCount.Load(), "shard node count should be 3 after tree walk")
 	})
 
 	t.Run("no-ops on policies without shardPlacementUpdater", func(t *testing.T) {
@@ -589,25 +589,25 @@ func TestUpdateShardPlacementTree(t *testing.T) {
 
 	t.Run("works with nil shard placement data", func(t *testing.T) {
 		t.Parallel()
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		inner := &mockPolicy{enabled: true}
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil)
 
-		// Pre-create a slot with some shard data.
-		slot := cache.getOrCreate("preserved-index")
+		// Pre-create an entry with some shard data.
+		entry := cache.getOrCreate("preserved-index")
 		nodes := map[string]*shardNodeInfo{
 			"existing": {Primaries: 1, Replicas: 0},
 		}
-		slot.shardNodeNames.Store(&nodes)
-		slot.shardNodeCount.Store(1)
+		entry.shardNodeNames.Store(&nodes)
+		entry.shardNodeCount.Store(1)
 
 		// Pass nil shard placement -- existing data should be preserved.
 		updateShardPlacementTree(wrapper, nil, 3)
 
 		// The shardNodeCount value should be preserved because nil shardPlacement
 		// skips the update inside updateFromDiscovery.
-		slotAfter := cache.getOrCreate("preserved-index")
-		require.Equal(t, int32(1), slotAfter.shardNodeCount.Load(), "nil placement should preserve existing shard data")
+		entryAfter := cache.getOrCreate("preserved-index")
+		require.Equal(t, int32(1), entryAfter.shardNodeCount.Load(), "nil placement should preserve existing shard data")
 	})
 }
 
@@ -687,7 +687,7 @@ func TestChildPolicies(t *testing.T) {
 	t.Run("poolRouter returns inner as single element", func(t *testing.T) {
 		t.Parallel()
 		inner := &mockPolicy{enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "", nil).(*poolRouter)
 
 		children := wrapper.childPolicies()
@@ -720,7 +720,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 
 		conn := makeSearchConn(t, "node1", 10)
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "search", nil)
 		w := wrapper.(*poolRouter)
@@ -751,7 +751,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 
 		conn := makeSearchConn(t, "node1", 10)
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 
 		// "write" pool -- not "search", so MCSR should not be computed.
 		wrapper := wrapWithRouter(inner, cache, &shardCostForWrites, "write", nil)
@@ -780,7 +780,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 
 		conn := makeSearchConn(t, "node1", 1) // cwnd=1 -> clamped to min=5
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "search", nil)
 		w := wrapper.(*poolRouter)
 
@@ -807,7 +807,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 
 		conn := makeSearchConn(t, "node1", 500) // cwnd=500 -> clamped to max=256
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "search", nil)
 		w := wrapper.(*poolRouter)
 
@@ -836,7 +836,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
 
 		// Create cache with adaptive concurrency disabled.
-		cache := newIndexSlotCache(indexSlotCacheConfig{
+		cache := newIndexCache(indexCacheConfig{
 			minFanOut:    1,
 			maxFanOut:    32,
 			decayFactor:  defaultDecayFactor,
@@ -870,7 +870,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 		conn := makeSearchConn(t, "node1", 10)
 		conn.Name = "node1" // Required for shard placement matching.
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "search", nil)
 		w := wrapper.(*poolRouter)
 
@@ -885,8 +885,8 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 		// Populate shard placement so shardExactCandidates returns a match.
 		// Use a single primary shard with RoutingNumShards matching so that
 		// any routing value resolves to shard 0.
-		slot := cache.getOrCreate("my-index")
-		slot.shardMap.Store(&indexShardMap{
+		entry := cache.getOrCreate("my-index")
+		entry.shardMap.Store(&indexShardMap{
 			NumberOfPrimaryShards: 1,
 			RoutingNumShards:      1,
 			Shards: map[int]*shardNodes{
@@ -912,7 +912,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 
 		conn := makeSearchConn(t, "node1", 10) // per-node cwnd=10
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "search", nil)
 		w := wrapper.(*poolRouter)
@@ -945,7 +945,7 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 
 		conn := makeSearchConn(t, "node1", 10) // per-node cwnd=10
 		inner := &mockPolicy{hop: NextHop{Conn: conn}, err: nil, enabled: true}
-		cache := testIndexSlotCache()
+		cache := testIndexCache()
 
 		wrapper := wrapWithRouter(inner, cache, &shardCostForReads, "search", nil)
 		w := wrapper.(*poolRouter)

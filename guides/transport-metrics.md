@@ -159,11 +159,11 @@ When request routing is active, `Metrics.Router` contains a `RouterSnapshot` wit
 | `MaxFanOut`       | `max_fan_out`         | `int`     | Maximum candidates per routing decision      |
 | `DecayFactor`     | `decay_factor`        | `float64` | Exponential decay for request rate smoothing |
 | `FanOutPerReq`    | `fan_out_per_request` | `float64` | Fan-out growth per request                   |
-| `IdleEvictionTTL` | `idle_eviction_ttl`   | `string`  | Time before idle index slots are evicted     |
+| `IdleEvictionTTL` | `idle_eviction_ttl`   | `string`  | Time before idle index entries are evicted   |
 
 ### IndexRouterState
 
-Each index with an active routing slot produces an entry in `Router.Indexes`.
+Each index with an active index cache entry produces an entry in `Router.Indexes`.
 
 | Field         | JSON           | Type         | Description                                      |
 | ------------- | -------------- | ------------ | ------------------------------------------------ |

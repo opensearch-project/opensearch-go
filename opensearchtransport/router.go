@@ -753,13 +753,13 @@ func defaultRouterConfig() routerConfig {
 	}
 }
 
-// WithMinFanOut sets the minimum number of nodes in an index slot.
+// WithMinFanOut sets the minimum number of nodes in an index entry.
 // Default: 1.
 func WithMinFanOut(n int) RouterOption {
 	return func(c *routerConfig) { c.minFanOut = n }
 }
 
-// WithMaxFanOut sets the maximum number of nodes in an index slot.
+// WithMaxFanOut sets the maximum number of nodes in an index entry.
 // 0 uses the default (32). Default: 32.
 func WithMaxFanOut(n int) RouterOption {
 	return func(c *routerConfig) { c.maxFanOut = n }
@@ -771,7 +771,7 @@ func WithIndexFanOut(m map[string]int) RouterOption {
 	return func(c *routerConfig) { c.overrides = m }
 }
 
-// WithIdleEvictionTTL sets how long idle index slots persist before
+// WithIdleEvictionTTL sets how long idle index entries persist before
 // being evicted from the cache. Default: 90 minutes.
 func WithIdleEvictionTTL(d time.Duration) RouterOption {
 	return func(c *routerConfig) { c.idleEvictionTTL = d }
@@ -955,10 +955,10 @@ func buildStandaloneRouterConfig(opts []RouterOption) (routerConfig, *shardCostC
 	return cfg, costCfg, nil
 }
 
-// indexSlotCacheConfigFromRouter projects a parsed [routerConfig] into the
-// matching [indexSlotCacheConfig] used by [newIndexSlotCache].
-func indexSlotCacheConfigFromRouter(cfg routerConfig) indexSlotCacheConfig {
-	return indexSlotCacheConfig{
+// indexCacheConfigFromRouter projects a parsed [routerConfig] into the
+// matching [indexCacheConfig] used by [newIndexCache].
+func indexCacheConfigFromRouter(cfg routerConfig) indexCacheConfig {
+	return indexCacheConfig{
 		minFanOut:           cfg.minFanOut,
 		maxFanOut:           cfg.maxFanOut,
 		overrides:           cfg.overrides,
@@ -989,8 +989,8 @@ func NewDefaultPolicy(opts ...RouterOption) (Policy, error) {
 		return nil, err
 	}
 
-	cacheCfg := indexSlotCacheConfigFromRouter(cfg)
-	cache := newIndexSlotCache(cacheCfg)
+	cacheCfg := indexCacheConfigFromRouter(cfg)
+	cache := newIndexCache(cacheCfg)
 
 	coordinatingPolicy := mustRolePolicy(RoleCoordinatingOnly)
 
@@ -1038,7 +1038,7 @@ func NewDefaultRouter(opts ...RouterOption) (Router, error) {
 // server-side thread pool name, shard cost table, and optional scoring
 // function, so the pool name flows through [NextHop.PoolName] without
 // redundancy on the route.
-func newScoredRoutes(cache *indexSlotCache, costCfg *shardCostConfig) []Route {
+func newScoredRoutes(cache *indexCache, costCfg *shardCostConfig) []Route {
 	wrap := func(p Policy, costs *shardCostMultiplier, pool string, scoreFunc connScoreFunc) Policy {
 		return wrapWithRouter(p, cache, costs, pool, scoreFunc)
 	}

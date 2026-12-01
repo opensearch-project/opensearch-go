@@ -67,7 +67,7 @@ type decayCounter struct {
 
 // increment applies one decay step and adds 1.0 to the counter.
 // Returns the new value. Safe for concurrent use (CAS loop).
-// Used by indexSlot.requestDecay for per-index request volume tracking.
+// Used by indexEntry.requestDecay for per-index request volume tracking.
 func (dc *decayCounter) increment(decay float64) float64 {
 	for {
 		old := dc.bits.Load()

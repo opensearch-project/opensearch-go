@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	// defaultMinFanOut is the minimum number of nodes in an index slot.
+	// defaultMinFanOut is the minimum number of nodes in an index entry.
 	defaultMinFanOut = 1
 
-	// defaultMaxFanOut caps the fan-out for any single index slot.
+	// defaultMaxFanOut caps the fan-out for any single index entry.
 	// Prevents pathologically sharded indexes (e.g., 9000 shards across
 	// 100 nodes) from inflating the candidate set to the entire cluster.
 	// Well-designed indexes at 100-200GB/shard rarely exceed 30 shard-hosting
@@ -26,7 +26,7 @@ const (
 	// capped by this value. Override with WithMaxFanOut(0) to uncap.
 	defaultMaxFanOut = 32
 
-	// defaultIdleEvictionTTL is how long an index slot with zero requests
+	// defaultIdleEvictionTTL is how long an index entry with zero requests
 	// persists before being evicted from the cache.
 	defaultIdleEvictionTTL = 90 * time.Minute
 
@@ -38,12 +38,12 @@ const (
 	defaultFanOutPerRequest float64 = 500
 )
 
-// indexSlotCache maps index names to their routing slots. Entries are
+// indexCache maps index names to their routing entries. Entries are
 // created on first request and updated during discovery. The cache
 // determines both routing decisions and the client's active connection set.
 //
 // Fan-out per index is driven by an exponential decay counter:
-// high request volume -> larger fan-out -> more nodes in the slot.
+// high request volume -> larger fan-out -> more nodes in the entry.
 // When traffic drops, the counter decays and fan-out contracts.
 //
 // The entries map uses an atomic pointer to [sync.Map] so the entire map
@@ -52,13 +52,13 @@ const (
 // tables retain the memory footprint of the peak entry count even after
 // entries are deleted -- problematic for time-series index patterns
 // (e.g., logs-2024.01.15) where thousands of index names rotate daily.
-type indexSlotCache struct {
-	entries       atomic.Pointer[sync.Map] // map[string]*indexSlot
+type indexCache struct {
+	entries       atomic.Pointer[sync.Map] // map[string]*indexEntry
 	highWaterMark atomic.Int64             // peak live entry count (post-eviction)
 
 	// Configuration (immutable after init)
 	minFanOut       int
-	maxFanOut       int            // caps fan-out per index slot (default 32)
+	maxFanOut       int            // caps fan-out per index entry (default 32)
 	overrides       map[string]int // per-index fan-out overrides
 	idleEvictionTTL time.Duration
 	decayFactor     float64
@@ -72,13 +72,13 @@ type indexSlotCache struct {
 	adaptiveConcurrency adaptiveConcurrencyConfig
 }
 
-// indexSlot is the per-index routing state.
-type indexSlot struct {
+// indexEntry is the per-index routing state.
+type indexEntry struct {
 	// Request volume tracking. Incremented per request via decay,
 	// used to derive fan-out.
 	requestDecay decayCounter
 
-	// Effective fan-out (number of nodes in this slot).
+	// Effective fan-out (number of nodes in this entry).
 	// Updated on discovery or when decay counter crosses a threshold.
 	fanOut atomic.Int32
 
@@ -122,7 +122,7 @@ type indexSlot struct {
 
 	// Idle eviction tracking.
 	// Set to the current time when requestDecay reaches ~0 during a
-	// discovery update. Cleared when a new request arrives. If the slot
+	// discovery update. Cleared when a new request arrives. If the entry
 	// has been idle for longer than idleEvictionTTL, it is evicted.
 	idleSince atomic.Int64 // UnixNano; 0 = active
 }
@@ -173,9 +173,9 @@ type indexShardMap struct {
 	Shards map[int]*shardNodes
 }
 
-// newIndexSlotCache creates a cache with the given configuration.
-func newIndexSlotCache(cfg indexSlotCacheConfig) *indexSlotCache {
-	c := &indexSlotCache{
+// newIndexCache creates a cache with the given configuration.
+func newIndexCache(cfg indexCacheConfig) *indexCache {
+	c := &indexCache{
 		minFanOut:           cfg.minFanOut,
 		maxFanOut:           cfg.maxFanOut,
 		overrides:           cfg.overrides,
@@ -206,8 +206,8 @@ func newIndexSlotCache(cfg indexSlotCacheConfig) *indexSlotCache {
 	return c
 }
 
-// indexSlotCacheConfig holds the configuration for an indexSlotCache.
-type indexSlotCacheConfig struct {
+// indexCacheConfig holds the configuration for an indexCache.
+type indexCacheConfig struct {
 	minFanOut       int
 	maxFanOut       int
 	overrides       map[string]int
@@ -222,61 +222,61 @@ type indexSlotCacheConfig struct {
 	adaptiveConcurrency adaptiveConcurrencyConfig
 }
 
-// getOrCreate returns the slot for indexName, creating one if needed.
+// getOrCreate returns the entry for indexName, creating one if needed.
 // Increments the request decay counter and clears idle state.
-func (cache *indexSlotCache) getOrCreate(indexName string) *indexSlot {
+func (cache *indexCache) getOrCreate(indexName string) *indexEntry {
 	m := cache.entries.Load()
 
 	if v, ok := m.Load(indexName); ok {
-		slot := v.(*indexSlot)
-		slot.requestDecay.increment(cache.decayFactor)
-		slot.idleSince.Store(0) // active
-		return slot
+		entry := v.(*indexEntry)
+		entry.requestDecay.increment(cache.decayFactor)
+		entry.idleSince.Store(0) // active
+		return entry
 	}
 
-	slot := &indexSlot{clock: realClock{}}
-	slot.fanOut.Store(int32(cache.minFanOut))      //nolint:gosec // minFanOut is bounded by config (default 1, max 32).
-	slot.requestDecay.increment(cache.decayFactor) // first request
+	entry := &indexEntry{clock: realClock{}}
+	entry.fanOut.Store(int32(cache.minFanOut))      //nolint:gosec // minFanOut is bounded by config (default 1, max 32).
+	entry.requestDecay.increment(cache.decayFactor) // first request
 
-	if v, loaded := m.LoadOrStore(indexName, slot); loaded {
+	if v, loaded := m.LoadOrStore(indexName, entry); loaded {
 		// Another goroutine created it first -- use theirs.
-		existing := v.(*indexSlot)
+		existing := v.(*indexEntry)
 		existing.requestDecay.increment(cache.decayFactor)
 		existing.idleSince.Store(0)
 		return existing
 	}
 
-	return slot
+	return entry
 }
 
-// register ensures indexName has a slot without counting a request against it,
-// and marks the slot active so idle eviction does not reclaim it while a caller
+// register ensures indexName has an entry without counting a request against it,
+// and marks the entry active so idle eviction does not reclaim it while a caller
 // keeps asking about the index. Discovery populates the shard map only for
-// indexes that have a slot, and an index that is named in a bulk action line
+// indexes that have an entry, and an index that is named in a bulk action line
 // rather than in the URL path never gets one from request routing, so a caller
 // that needs the index's geometry registers it here.
-func (cache *indexSlotCache) register(indexName string) *indexSlot {
+func (cache *indexCache) register(indexName string) *indexEntry {
 	m := cache.entries.Load()
 
 	if v, ok := m.Load(indexName); ok {
-		slot := v.(*indexSlot)
-		slot.idleSince.Store(0)
-		return slot
+		entry := v.(*indexEntry)
+		entry.idleSince.Store(0)
+		return entry
 	}
 
-	slot := &indexSlot{clock: realClock{}}
-	slot.fanOut.Store(int32(cache.minFanOut)) //nolint:gosec // minFanOut is bounded by config (default 1, max 32).
+	entry := &indexEntry{clock: realClock{}}
+	entry.fanOut.Store(int32(cache.minFanOut)) //nolint:gosec // minFanOut is bounded by config (default 1, max 32).
 
-	if v, loaded := m.LoadOrStore(indexName, slot); loaded {
-		existing := v.(*indexSlot)
+	if v, loaded := m.LoadOrStore(indexName, entry); loaded {
+		existing := v.(*indexEntry)
 		existing.idleSince.Store(0)
 		return existing
 	}
 
-	return slot
+	return entry
 }
 
-// effectiveFanOut returns the current fan-out for a slot, clamped to
+// effectiveFanOut returns the current fan-out for an entry, clamped to
 // configuration bounds and available node count.
 //
 // Fan-out is the number of candidate nodes considered for a request, NOT the
@@ -293,19 +293,19 @@ func (cache *indexSlotCache) register(indexName string) *indexSlot {
 //
 // The server handles shard-level scatter/gather internally; the routing choice
 // determines coordinator consistency, cache warmth, and RTT.
-func (cache *indexSlotCache) effectiveFanOut(slot *indexSlot, indexName string, activeNodeCount int) int {
+func (cache *indexCache) effectiveFanOut(entry *indexEntry, indexName string, activeNodeCount int) int {
 	// Check for per-index override first.
 	if override, ok := cache.overrides[indexName]; ok {
 		return clampFanOut(override, activeNodeCount)
 	}
 
 	// Derive fan-out from request volume.
-	rateFanOut := int(slot.requestDecay.load()/cache.fanOutPerReq) + 1
+	rateFanOut := int(entry.requestDecay.load()/cache.fanOutPerReq) + 1
 
 	// Floor from shard placement: ensures the candidate set covers all
 	// shard-hosting nodes for well-designed indexes. For pathological indexes
 	// (shards on every node), maxFanOut caps the damage.
-	shardFloor := int(slot.shardNodeCount.Load())
+	shardFloor := int(entry.shardNodeCount.Load())
 
 	fanOut := max(cache.minFanOut, shardFloor, rateFanOut)
 
@@ -337,7 +337,7 @@ func clampFanOut(fanOut, activeNodeCount int) int {
 // high-water mark, the underlying [sync.Map] is replaced with a fresh
 // instance containing only the surviving entries. This reclaims internal
 // hash table memory that [sync.Map] retains after deletes.
-func (cache *indexSlotCache) updateFromDiscovery(shardPlacement map[string]*indexShardPlacement, activeNodeCount int, now time.Time) {
+func (cache *indexCache) updateFromDiscovery(shardPlacement map[string]*indexShardPlacement, activeNodeCount int, now time.Time) {
 	nowNano := now.UnixNano()
 
 	m := cache.entries.Load()
@@ -345,43 +345,43 @@ func (cache *indexSlotCache) updateFromDiscovery(shardPlacement map[string]*inde
 
 	m.Range(func(key, value any) bool {
 		indexName := key.(string)
-		slot := value.(*indexSlot)
+		entry := value.(*indexEntry)
 
 		// Update shard placement if data is available.
 		if shardPlacement != nil {
 			if placement, ok := shardPlacement[indexName]; ok {
 				nodes := placement.Nodes
-				slot.shardNodeCount.Store(int32(len(nodes))) //nolint:gosec // Node count bounded by cluster size.
-				slot.shardNodeNames.Store(&nodes)
-				slot.mergeShardMap(placement)
+				entry.shardNodeCount.Store(int32(len(nodes))) //nolint:gosec // Node count bounded by cluster size.
+				entry.shardNodeNames.Store(&nodes)
+				entry.mergeShardMap(placement)
 			} else {
 				// Index not in shard data -- may have been deleted or
 				// the /_cat/shards response was truncated/stale. Clear
 				// node counts (safe -- they only affect fan-out floor)
 				// but preserve the shard map so that in-flight requests
 				// can still use shard-exact routing. The idle eviction
-				// below will eventually reclaim the entire slot if the
+				// below will eventually reclaim the entire entry if the
 				// index is truly gone.
-				slot.shardNodeCount.Store(0)
-				slot.shardNodeNames.Store(nil)
+				entry.shardNodeCount.Store(0)
+				entry.shardNodeNames.Store(nil)
 			}
 		}
 
 		// Decay the request counter (one decay step per discovery cycle).
-		slot.requestDecay.decay(cache.decayFactor)
+		entry.requestDecay.decay(cache.decayFactor)
 
 		// Recompute fan-out.
-		newFanOut := cache.effectiveFanOut(slot, indexName, activeNodeCount)
-		slot.fanOut.Store(int32(newFanOut)) //nolint:gosec // Fan-out clamped by effectiveFanOut (max 32 default).
+		newFanOut := cache.effectiveFanOut(entry, indexName, activeNodeCount)
+		entry.fanOut.Store(int32(newFanOut)) //nolint:gosec // Fan-out clamped by effectiveFanOut (max 32 default).
 
 		// Idle eviction.
-		counter := slot.requestDecay.load()
+		counter := entry.requestDecay.load()
 		if counter < 1.0 {
 			// Effectively idle.
-			idleSince := slot.idleSince.Load()
+			idleSince := entry.idleSince.Load()
 			if idleSince == 0 {
 				// Mark as idle starting now.
-				slot.idleSince.Store(nowNano)
+				entry.idleSince.Store(nowNano)
 			} else if nowNano-idleSince > cache.idleEvictionTTL.Nanoseconds() {
 				// Idle for too long -- evict.
 				m.Delete(indexName)
@@ -389,7 +389,7 @@ func (cache *indexSlotCache) updateFromDiscovery(shardPlacement map[string]*inde
 			}
 		} else {
 			// Still active -- clear idle marker.
-			slot.idleSince.Store(0)
+			entry.idleSince.Store(0)
 		}
 
 		liveCount++
@@ -437,14 +437,14 @@ func (cache *indexSlotCache) updateFromDiscovery(shardPlacement map[string]*inde
 // loser's data as "stale enough to discard" because both racers derive from
 // near-simultaneous cat-shards responses, but a CAS loss can still drop a
 // strictly fresher in-flight observation; cheap retries beat that risk.
-func (slot *indexSlot) mergeShardMap(placement *indexShardPlacement) {
+func (entry *indexEntry) mergeShardMap(placement *indexShardPlacement) {
 	if len(placement.ShardToNodes) == 0 {
 		return
 	}
 
 	const maxRetries = 3
 	for range maxRetries {
-		old := slot.shardMap.Load()
+		old := entry.shardMap.Load()
 		merged := placement.ShardToNodes
 
 		if old != nil && carriesForward(old.Shards, placement.ShardToNodes) {
@@ -480,7 +480,7 @@ func (slot *indexSlot) mergeShardMap(placement *indexShardPlacement) {
 			}
 		}
 
-		if slot.shardMap.CompareAndSwap(old, &indexShardMap{
+		if entry.shardMap.CompareAndSwap(old, &indexShardMap{
 			NumberOfPrimaryShards: placement.NumberOfPrimaryShards,
 			RoutingNumShards:      placement.RoutingNumShards,
 			RoutingPartitionSize:  placement.RoutingPartitionSize,
@@ -495,7 +495,7 @@ func (slot *indexSlot) mergeShardMap(placement *indexShardPlacement) {
 }
 
 // lastGeometryGeneration is the last generation given to a shard map. It is shared
-// by every slot so that a generation is never reused: a slot that is evicted and
+// by every entry so that a generation is never reused: an entry that is evicted and
 // created again must not look like the geometry it had before.
 var lastGeometryGeneration atomic.Uint64 //nolint:gochecknoglobals // Process-wide by design, see above.
 
@@ -528,8 +528,8 @@ func carriesForward(old, next map[int]*shardNodes) bool {
 
 // shardNodeNameSet returns the set of node names hosting shards for an index,
 // or nil if unknown. Used by rendezvousTopK for shard-aware partitioning.
-func (slot *indexSlot) shardNodeNameSet() map[string]struct{} {
-	p := slot.shardNodeNames.Load()
+func (entry *indexEntry) shardNodeNameSet() map[string]struct{} {
+	p := entry.shardNodeNames.Load()
 	if p == nil {
 		return nil
 	}
@@ -547,8 +547,8 @@ func (slot *indexSlot) shardNodeNameSet() map[string]struct{} {
 // shardNodeInfoFor returns the shard info for a specific node on this index,
 // or nil if unknown. Used by calcConnScore for replica-preference scoring.
 // The nodeName must be the node's human-readable name (matching /_cat/shards).
-func (slot *indexSlot) shardNodeInfoFor(nodeName string) *shardNodeInfo {
-	p := slot.shardNodeNames.Load()
+func (entry *indexEntry) shardNodeInfoFor(nodeName string) *shardNodeInfo {
+	p := entry.shardNodeNames.Load()
 	if p == nil {
 		return nil
 	}
@@ -569,12 +569,12 @@ const (
 )
 
 // now returns the current time via the injected clock.
-func (slot *indexSlot) now() time.Time {
-	return slot.clock.Now()
+func (entry *indexEntry) now() time.Time {
+	return entry.clock.Now()
 }
 
 // updateSmoothedMaxBucket updates the smoothed max RTT bucket for this
-// index slot using MIAD (Multiplicative Increase, Additive Decrease).
+// index entry using MIAD (Multiplicative Increase, Additive Decrease).
 //
 // When the observed max grows (fan-out expanded to a higher tier), the
 // smoothed value converges quickly via exponential increase (MI). When
@@ -582,22 +582,22 @@ func (slot *indexSlot) now() time.Time {
 // down linearly (AD) to find steady-state without oscillation.
 //
 // Returns the new smoothed value. Safe for concurrent use (CAS loop).
-func (slot *indexSlot) updateSmoothedMaxBucket(observed float64) float64 {
+func (entry *indexEntry) updateSmoothedMaxBucket(observed float64) float64 {
 	miLambda := math.Ln2 / miadMIHalfLife
 
 	for {
-		oldBits := slot.smoothedMaxBucketBits.Load()
-		oldNano := slot.smoothedMaxBucketNano.Load()
+		oldBits := entry.smoothedMaxBucketBits.Load()
+		oldNano := entry.smoothedMaxBucketNano.Load()
 
 		oldVal := math.Float64frombits(oldBits)
-		now := slot.now().UnixNano()
+		now := entry.now().UnixNano()
 		dt := float64(now-oldNano) / 1e9
 
 		if dt < 0 || oldNano == 0 {
 			// First observation: snap to observed value.
 			newVal := math.Max(1.0, observed)
-			if slot.smoothedMaxBucketBits.CompareAndSwap(oldBits, math.Float64bits(newVal)) {
-				slot.smoothedMaxBucketNano.Store(now)
+			if entry.smoothedMaxBucketBits.CompareAndSwap(oldBits, math.Float64bits(newVal)) {
+				entry.smoothedMaxBucketNano.Store(now)
 				return newVal
 			}
 			continue
@@ -617,8 +617,8 @@ func (slot *indexSlot) updateSmoothedMaxBucket(observed float64) float64 {
 			newVal = 1.0
 		}
 
-		if slot.smoothedMaxBucketBits.CompareAndSwap(oldBits, math.Float64bits(newVal)) {
-			slot.smoothedMaxBucketNano.Store(now)
+		if entry.smoothedMaxBucketBits.CompareAndSwap(oldBits, math.Float64bits(newVal)) {
+			entry.smoothedMaxBucketNano.Store(now)
 			return newVal
 		}
 	}
@@ -627,17 +627,17 @@ func (slot *indexSlot) updateSmoothedMaxBucket(observed float64) float64 {
 // loadSmoothedMaxBucket returns the current smoothed max bucket value.
 // The value is not time-decayed on read; decay happens via MIAD updates
 // in updateSmoothedMaxBucket during each Eval() call.
-func (slot *indexSlot) loadSmoothedMaxBucket() float64 {
-	return math.Float64frombits(slot.smoothedMaxBucketBits.Load())
+func (entry *indexEntry) loadSmoothedMaxBucket() float64 {
+	return math.Float64frombits(entry.smoothedMaxBucketBits.Load())
 }
 
-// slotFor returns the existing slot for indexName, or nil if the index
-// has no slot in the cache. Unlike getOrCreate, this does not create a
-// slot or increment the request counter.
-func (cache *indexSlotCache) slotFor(indexName string) *indexSlot {
+// entryFor returns the existing entry for indexName, or nil if the index
+// has no entry in the cache. Unlike getOrCreate, this does not create an
+// entry or increment the request counter.
+func (cache *indexCache) entryFor(indexName string) *indexEntry {
 	m := cache.entries.Load()
 	if v, ok := m.Load(indexName); ok {
-		return v.(*indexSlot)
+		return v.(*indexEntry)
 	}
 	return nil
 }
@@ -647,10 +647,10 @@ func (cache *indexSlotCache) slotFor(indexName string) *indexSlot {
 // hash table memory that [sync.Map] retains after [sync.Map.Delete] calls.
 //
 // Concurrency: a concurrent [getOrCreate] that wrote to the old map after
-// the swap will lose that write. The slot is recreated on the next request
+// the swap will lose that write. The entry is recreated on the next request
 // for that index -- a brief reset of its decay counter, acceptable given
 // compaction runs at most once per discovery cycle.
-func (cache *indexSlotCache) compactEntries(old *sync.Map, liveCount int64) {
+func (cache *indexCache) compactEntries(old *sync.Map, liveCount int64) {
 	fresh := new(sync.Map)
 	old.Range(func(key, value any) bool {
 		fresh.Store(key, value)
@@ -660,23 +660,23 @@ func (cache *indexSlotCache) compactEntries(old *sync.Map, liveCount int64) {
 	cache.highWaterMark.Store(liveCount)
 }
 
-// snapshot returns a point-in-time snapshot of all index slots and the
+// snapshot returns a point-in-time snapshot of all index entries and the
 // effective configuration. Used by Metrics() for observability.
-func (cache *indexSlotCache) snapshot() RouterSnapshot {
+func (cache *indexCache) snapshot() RouterSnapshot {
 	var indexes []IndexRouterState
 
 	cache.entries.Load().Range(func(key, value any) bool {
 		indexName := key.(string)
-		slot := value.(*indexSlot)
+		entry := value.(*indexEntry)
 
 		state := IndexRouterState{
 			Name:        indexName,
-			FanOut:      int(slot.fanOut.Load()),
-			ShardNodes:  int(slot.shardNodeCount.Load()),
-			RequestRate: slot.requestDecay.load(),
+			FanOut:      int(entry.fanOut.Load()),
+			ShardNodes:  int(entry.shardNodeCount.Load()),
+			RequestRate: entry.requestDecay.load(),
 		}
 
-		if idleNano := slot.idleSince.Load(); idleNano != 0 {
+		if idleNano := entry.idleSince.Load(); idleNano != 0 {
 			t := time.Unix(0, idleNano)
 			state.IdleSince = &t
 		}

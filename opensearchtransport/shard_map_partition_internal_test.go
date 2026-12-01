@@ -172,7 +172,7 @@ func TestTransportShardMapCarriesTheRoutingPartitionSize(t *testing.T) {
 func TestMergeShardMapKeepsTheRoutingPartitionSize(t *testing.T) {
 	t.Parallel()
 
-	slot := &indexSlot{clock: realClock{}}
+	entry := &indexEntry{clock: realClock{}}
 	placement := func(rps int) *indexShardPlacement {
 		return &indexShardPlacement{
 			NumberOfPrimaryShards: 1,
@@ -182,15 +182,15 @@ func TestMergeShardMapKeepsTheRoutingPartitionSize(t *testing.T) {
 		}
 	}
 
-	slot.mergeShardMap(placement(4))
-	first := slot.shardMap.Load()
+	entry.mergeShardMap(placement(4))
+	first := entry.shardMap.Load()
 	require.Equal(t, 4, first.RoutingPartitionSize)
 
-	slot.mergeShardMap(placement(4))
-	require.Equal(t, first.Generation, slot.shardMap.Load().Generation, "same geometry keeps the generation")
+	entry.mergeShardMap(placement(4))
+	require.Equal(t, first.Generation, entry.shardMap.Load().Generation, "same geometry keeps the generation")
 
-	slot.mergeShardMap(placement(0))
-	require.NotEqual(t, first.Generation, slot.shardMap.Load().Generation, "a new partition size is a new geometry")
+	entry.mergeShardMap(placement(0))
+	require.NotEqual(t, first.Generation, entry.shardMap.Load().Generation, "a new partition size is a new geometry")
 }
 
 func TestCalcSingleKeyCostPartitionedIndex(t *testing.T) {
@@ -200,16 +200,16 @@ func TestCalcSingleKeyCostPartitionedIndex(t *testing.T) {
 	id := docWithOffset(t, routing)
 	wantShard, _ := shardhash.ForDocument(routing, id, partitionedRoutingNumShards, partitionedPrimaryShards, partitionSize)
 
-	withShards := func(shards map[int]*shardNodes) *indexSlot {
-		slot := &indexSlot{clock: realClock{}}
-		slot.shardMap.Store(&indexShardMap{
+	withShards := func(shards map[int]*shardNodes) *indexEntry {
+		entry := &indexEntry{clock: realClock{}}
+		entry.shardMap.Store(&indexShardMap{
 			NumberOfPrimaryShards: partitionedPrimaryShards,
 			RoutingNumShards:      partitionedRoutingNumShards,
 			RoutingPartitionSize:  partitionSize,
 			Shards:                shards,
 		})
 
-		return slot
+		return entry
 	}
 	hosted := withShards(map[int]*shardNodes{
 		wantShard: {Primary: "nodeA"},
@@ -219,20 +219,20 @@ func TestCalcSingleKeyCostPartitionedIndex(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		slot         *indexSlot
+		entry        *indexEntry
 		routing, id  string
 		wantShard    int
 		wantNodeName string
 		wantErr      error
 	}{
-		{name: "routing and id", slot: hosted, routing: routing, id: id, wantShard: wantShard, wantNodeName: "nodeA"},
-		{name: "no id cannot claim a shard", slot: hosted, routing: routing, id: "", wantShard: -1, wantErr: ErrDocumentIDRequired},
+		{name: "routing and id", entry: hosted, routing: routing, id: id, wantShard: wantShard, wantNodeName: "nodeA"},
+		{name: "no id cannot claim a shard", entry: hosted, routing: routing, id: "", wantShard: -1, wantErr: ErrDocumentIDRequired},
 		{
-			name: "target shard has no entry in the shard map", slot: withShards(map[int]*shardNodes{wantShard + 1: {Primary: "nodeA"}}),
+			name: "target shard has no entry in the shard map", entry: withShards(map[int]*shardNodes{wantShard + 1: {Primary: "nodeA"}}),
 			routing: routing, id: id, wantShard: -1, wantErr: ErrShardNoNode,
 		},
 		{
-			name: "target shard entry names no primary and no replica", slot: withShards(map[int]*shardNodes{wantShard: {}}),
+			name: "target shard entry names no primary and no replica", entry: withShards(map[int]*shardNodes{wantShard: {}}),
 			routing: routing, id: id, wantShard: -1, wantErr: ErrShardNoNode,
 		},
 	}
@@ -240,7 +240,7 @@ func TestCalcSingleKeyCostPartitionedIndex(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			buf, shardNum, _, err := calcSingleKeyCost(routingFeatures(0), tt.slot, tt.routing, tt.id, conns)
+			buf, shardNum, _, err := calcSingleKeyCost(routingFeatures(0), tt.entry, tt.routing, tt.id, conns)
 			defer buf.Release()
 
 			require.Equal(t, tt.wantShard, shardNum)
@@ -269,22 +269,22 @@ func requireErrorIs(t *testing.T, want, err error) {
 	require.ErrorIs(t, err, want)
 }
 
-// partitionedSlot builds a slot whose index has the given geometry and
+// partitionedEntry builds an entry whose index has the given geometry and
 // partition size, with each shard in placement hosted by its named primary.
-func partitionedSlot(primaries, routingPartitionSize int, placement map[int]string) *indexSlot {
+func partitionedEntry(primaries, routingPartitionSize int, placement map[int]string) *indexEntry {
 	shards := make(map[int]*shardNodes, len(placement))
 	for shard, node := range placement {
 		shards[shard] = &shardNodes{Primary: node}
 	}
-	slot := &indexSlot{clock: realClock{}}
-	slot.shardMap.Store(&indexShardMap{
+	entry := &indexEntry{clock: realClock{}}
+	entry.shardMap.Store(&indexShardMap{
 		NumberOfPrimaryShards: primaries,
 		RoutingNumShards:      partitionedRoutingNumShards,
 		RoutingPartitionSize:  routingPartitionSize,
 		Shards:                shards,
 	})
 
-	return slot
+	return entry
 }
 
 // keyOffset names the shard of a routing key at a partition offset.
@@ -366,10 +366,10 @@ func TestCalcMultiKeyCostTargetShards(t *testing.T) {
 			for _, ko := range tt.unplaced {
 				delete(placement, shardOf(ko))
 			}
-			slot := partitionedSlot(tt.primaries, tt.routingPartitionSize, placement)
+			entry := partitionedEntry(tt.primaries, tt.routingPartitionSize, placement)
 			conns := []*Connection{newTestConn(t, "nodeA"), newTestConn(t, "nodeB")}
 
-			cBuf, ecBuf, _, err := calcMultiKeyCost(routingFeatures(0), slot, tt.routing, conns)
+			cBuf, ecBuf, _, err := calcMultiKeyCost(routingFeatures(0), entry, tt.routing, conns)
 			defer cBuf.Release()
 			defer ecBuf.Release()
 
@@ -386,12 +386,12 @@ func TestCalcMultiKeyCostTargetShards(t *testing.T) {
 func TestNeedsShardSetCost(t *testing.T) {
 	t.Parallel()
 
-	partitioned := partitionedSlot(partitionedPrimaryShards, partitionSize, nil)
-	plain := partitionedSlot(partitionedPrimaryShards, 0, nil)
+	partitioned := partitionedEntry(partitionedPrimaryShards, partitionSize, nil)
+	plain := partitionedEntry(partitionedPrimaryShards, 0, nil)
 
 	tests := []struct {
 		name        string
-		slot        *indexSlot
+		entry       *indexEntry
 		routing, id string
 		want        bool
 	}{
@@ -400,13 +400,13 @@ func TestNeedsShardSetCost(t *testing.T) {
 		{"single routing and id, partitioned", partitioned, "a", "doc", false},
 		{"single routing without id, partitioned", partitioned, "a", "", true},
 		{"no routing, partitioned", partitioned, "", "", false},
-		{"no shard map", &indexSlot{clock: realClock{}}, "a", "", false},
+		{"no shard map", &indexEntry{clock: realClock{}}, "a", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			require.Equal(t, tt.want, needsShardSetCost(tt.slot, tt.routing, tt.id))
+			require.Equal(t, tt.want, needsShardSetCost(tt.entry, tt.routing, tt.id))
 		})
 	}
 }
@@ -420,14 +420,14 @@ func TestIndexRouterPartitionedSearchPrefersTheNodeHostingMostPartitionShards(t 
 		targets[i] = shardhash.ForRoutingOffset(routing, i, partitionedRoutingNumShards, partitionedPrimaryShards)
 	}
 
-	cache := newIndexSlotCache(indexSlotCacheConfig{})
-	policy := newIndexRouter(indexSlotCacheConfig{})
+	cache := newIndexCache(indexCacheConfig{})
+	policy := newIndexRouter(indexCacheConfig{})
 	policy.cache = cache
 	conns := []*Connection{newTestConn(t, "nodeA"), newTestConn(t, "nodeB"), newTestConn(t, "nodeC")}
 	require.NoError(t, policy.DiscoveryUpdate(conns, nil, nil))
 
-	slot := cache.getOrCreate("tenants")
-	slot.shardMap.Store(partitionedSlot(partitionedPrimaryShards, partitionSize, map[int]string{
+	entry := cache.getOrCreate("tenants")
+	entry.shardMap.Store(partitionedEntry(partitionedPrimaryShards, partitionSize, map[int]string{
 		// Ordinary routing lands on nodeB here, so only the partition-aware path picks nodeC.
 		targets[0]: "nodeC", targets[1]: "nodeC", targets[2]: "nodeC", targets[3]: "nodeA",
 	}).shardMap.Load())
@@ -585,7 +585,7 @@ func TestRoutersCostShardSets(t *testing.T) {
 				conns[i] = makeTestConn(t, "http://"+id+":9200", id, rtt)
 				conns[i].Name = id
 			}
-			cache := testIndexSlotCache()
+			cache := testIndexCache()
 			cache.features = tt.features
 			if tt.shardMap != nil {
 				cache.getOrCreate("idx").shardMap.Store(tt.shardMap)
