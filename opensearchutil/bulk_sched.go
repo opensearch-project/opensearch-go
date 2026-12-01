@@ -551,22 +551,35 @@ func (s *scheduler) seal(b *buffer, trigger flushTrigger, ctx context.Context) {
 	s.pump()
 }
 
+// nodeHasRoom reports whether the node can take one more request of size bytes now:
+// it has fewer requests out than nodeReqLimit, and its byte window has room for
+// them. pump sends a buffer only when it holds, and sealFullest seals one early
+// only when it holds, so that a buffer sealed for memory goes out at once.
+func (s *scheduler) nodeHasRoom(ns *nodeState, bytes int64) bool {
+	return ns.inflight < s.nodeReqLimit() && ns.windowBytes.CanWrite(ns.flightBytes, bytes)
+}
+
 // sealFullest seals the fullest open buffer that can go out at once: its shard has
-// no earlier buffer unfinished, and its node has fewer requests out than nodeReqLimit
-// and room for its bytes. This is stricter than pump's test on the shard, which only
-// waits for an earlier request to be out. Sealing a buffer that cannot go out frees
-// nothing, because it only queues until the requests ahead of it are answered, and
-// it splits the batch it was becoming into small requests. When one of those
-// requests is answered, complete looks again. Buffers queued behind their own
-// shard's request do not count against the node's room, since they are not going
-// out either: counting them would let one stalled shard's queue keep every other
-// shard's buffers open.
+// no earlier buffer unfinished, it follows no unfinished buffer that holds one of its
+// ids, and its node has room for it; see nodeHasRoom. The shard's test is stricter
+// than pump's, which only waits for an earlier request to be out. Sealing a buffer
+// that cannot go out frees nothing, because it only queues until the requests ahead
+// of it are answered, and it splits the batch it was becoming into small requests.
+// When one of those requests is answered, complete looks again.
+//
+// The node's room counts only requests out, not buffers queued for the node, and
+// so it is right only once pump has sent every queued buffer that can go: a slot a
+// queued buffer can take is not free. Every seal pumps, and complete pumps before it
+// calls this. Buffers queued behind their own shard's request, or behind an earlier
+// buffer with one of their ids, do not count against the node's room, since they are
+// not going out either: counting them would let one stalled shard's queue keep every
+// other shard's buffers open.
 func (s *scheduler) sealFullest(trigger flushTrigger) {
 	var fullest *buffer
 
 	for _, n := range s.nodes {
 		for b := range n.opens {
-			if b.shard.blocked() || n.inflight >= s.nodeReqLimit() || !n.windowBytes.CanWrite(n.flightBytes, b.bytes) {
+			if b.shard.blocked() || !b.ready() || !s.nodeHasRoom(n, b.bytes) {
 				continue
 			}
 			if fullest == nil || b.bytes > fullest.bytes {
@@ -603,8 +616,7 @@ func (s *scheduler) pump() {
 	for _, b := range s.sealed {
 		ss, ns := b.shard, b.node
 
-		if ss.skipped == s.pass || (ss.ordered && ss.inflight > 0) || ns.inflight >= s.nodeReqLimit() ||
-			!ns.windowBytes.CanWrite(ns.flightBytes, b.bytes) {
+		if ss.skipped == s.pass || (ss.ordered && ss.inflight > 0) || !s.nodeHasRoom(ns, b.bytes) {
 			ss.skipped = s.pass
 			remaining = append(remaining, b)
 
@@ -725,13 +737,16 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 		s.sealIfFull(ss.open)
 	}
 
+	// The slot this request freed goes first to a buffer already queued for it, so
+	// pump runs before sealFullest; see sealFullest.
+	s.pump()
+
 	// If Add is still waiting for memory this request did not free enough, send the
-	// next fullest buffer.
+	// next fullest buffer, if a slot is still free for it.
 	if s.bi.budget.waiting() > 0 {
 		s.sealFullest(flushPressure)
 	}
 
-	s.pump()
 	s.Unlock()
 
 	s.bi.putItems(b.items)
