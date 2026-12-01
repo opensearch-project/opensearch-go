@@ -83,7 +83,9 @@ func dataNodes(t *testing.T, ctx context.Context, client *opensearchapi.Client) 
 	t.Helper()
 
 	resp, err := client.Cat.Nodes(ctx, &opensearchapi.CatNodesReq{
-		Params: &opensearchapi.CatNodesParams{Format: opensearchapi.CatRespFormatJSON, H: []string{"name", "node.role"}},
+		Params: &opensearchapi.CatNodesParams{DebugParams: opensearchapi.DebugParams{
+			Format: opensearchapi.CatRespFormatJSON, H: []string{"name", "node.role"},
+		}},
 	})
 	require.NoError(t, err)
 
@@ -122,9 +124,9 @@ func serverPlacement(t *testing.T, ctx context.Context, client *opensearchapi.Cl
 
 	resp, err := client.Cat.Shards(ctx, &opensearchapi.CatShardsReq{
 		Indices: []string{index},
-		Params: &opensearchapi.CatShardsParams{
+		Params: &opensearchapi.CatShardsParams{DebugParams: opensearchapi.DebugParams{
 			Format: opensearchapi.CatRespFormatJSON, H: []string{"shard", "prirep", "state", "node"},
-		},
+		}},
 	})
 	require.NoError(t, err)
 
