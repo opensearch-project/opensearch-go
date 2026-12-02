@@ -6,8 +6,6 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
-- **BREAKING**: Add `Aggregations` to the bucket and single-bucket aggregate types, such as `CommonAggregationsDateHistogramBucket`, `CommonAggregationsStringTermsBucket`, `CommonAggregationsMultiBucketBase` and `CommonAggregationsSingleBucketAggregateBase` (the `AsFilter` result). It holds the sub-aggregations a response nests in each bucket, keyed by name, and each value decodes through its `As<Type>()` accessor. With `typed_keys` the key is prefixed `type#name`. With `keyed` (and for `filters` with named filters) the buckets come back through `Buckets.Map()` as raw JSON, and decoding a value into the bucket type exposes its `Aggregations`. These types gain `MarshalJSON` and `UnmarshalJSON` methods, and holding a map makes them no longer comparable with `==`. A caller's struct that embeds one inherits the methods, and the struct's other fields stop encoding and decoding; give that struct its own `MarshalJSON` and `UnmarshalJSON`, or hold the bucket in a named field instead of embedding it. Marshaling an `Aggregations` entry whose key names a fixed property, such as `key` or `doc_count`, returns an error. See [`UPGRADING_V5.md`](UPGRADING_V5.md#terms-queries-and-aggregation-buckets-carry-a-map-of-open-keys) for migration ([#1367](https://github.com/opensearch-project/opensearch-go/issues/1367), [#1391](https://github.com/opensearch-project/opensearch-go/pull/1391))
-
 ### Changed
 
 ### Deprecated
@@ -16,14 +14,22 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+### Security
+
+### Dependencies
+
+## [5.2.2]
+
+### Added
+
+- **BREAKING**: Add `Aggregations` to the bucket and single-bucket aggregate types, such as `CommonAggregationsDateHistogramBucket`, `CommonAggregationsStringTermsBucket`, `CommonAggregationsMultiBucketBase` and `CommonAggregationsSingleBucketAggregateBase` (the `AsFilter` result). It holds the sub-aggregations a response nests in each bucket, keyed by name, and each value decodes through its `As<Type>()` accessor. With `typed_keys` the key is prefixed `type#name`. With `keyed` (and for `filters` with named filters) the buckets come back through `Buckets.Map()` as raw JSON, and decoding a value into the bucket type exposes its `Aggregations`. These types gain `MarshalJSON` and `UnmarshalJSON` methods, and holding a map makes them no longer comparable with `==`. A caller's struct that embeds one inherits the methods, and the struct's other fields stop encoding and decoding; give that struct its own `MarshalJSON` and `UnmarshalJSON`, or hold the bucket in a named field instead of embedding it. Marshaling an `Aggregations` entry whose key names a fixed property, such as `key` or `doc_count`, returns an error. See [`UPGRADING_V5.md`](UPGRADING_V5.md#terms-queries-and-aggregation-buckets-carry-a-map-of-open-keys) for migration ([#1367](https://github.com/opensearch-project/opensearch-go/issues/1367), [#1391](https://github.com/opensearch-project/opensearch-go/pull/1391))
+
+### Fixed
+
 - **BREAKING**: Fix `CommonQueryDSLTermsQuery` having no way to name the field a `terms` query applies to. It held only `_name`, `boost` and `value_type`, so a `terms` query could not carry its field and values, and decoding one dropped them. The spec declares the query's other keys as field names, but the generator ignored those keys whenever a schema also had fixed properties. `CommonQueryDSLTermsQuery` now has a `Fields` map keyed by field name, written next to the fixed options and filled on decode. A value is a `CommonQueryDSLTermsQueryField`, which holds either a list of values or a `CommonQueryDSLTermsLookup`. Holding a map makes `CommonQueryDSLTermsQuery` no longer comparable with `==`. Because it now has its own `MarshalJSON` and `UnmarshalJSON`, a struct that embeds it marshals only the terms query's keys. A value the generated types do not describe, such as a lookup by `query`, is kept as raw JSON and re-encoded unchanged. Marshaling a `Fields` entry whose key names a fixed property, such as `boost`, returns an error. See [`UPGRADING_V5.md`](UPGRADING_V5.md#terms-queries-and-aggregation-buckets-carry-a-map-of-open-keys) for migration ([#1364](https://github.com/opensearch-project/opensearch-go/issues/1364), [#1391](https://github.com/opensearch-project/opensearch-go/pull/1391))
 - Fix `BulkIndexer` requests shrinking while `Add` waits for memory under `MaxMemoryBytes` and a node has every request out that it allows. When a request was answered, the bulk client sealed the fullest open buffer for the freed slot before giving that slot to a buffer already queued for the node, so the new buffer queued behind it as a small request, and each answer added one more. Requests stayed small for as long as `Add` kept waiting. The freed slot now goes to the queued buffer first, and an open buffer is sealed early only while a slot is still free for it ([#1394](https://github.com/opensearch-project/opensearch-go/pull/1394))
 - Fix `BulkIndexer` sealing a buffer early for memory that cannot be sent yet, when the bulk client has no shard map for the documents (as with `NoShardRouter`) and a document ID repeats while an earlier request with that ID is out. Such a buffer waits for the earlier request, so sealing it freed no memory and sent it later as a smaller request. A buffer is now sealed early for memory only when it can be sent at once, by the same test of the node's room that decides when a sealed buffer is sent ([#1394](https://github.com/opensearch-project/opensearch-go/pull/1394))
 - Fix discovery fetching routing metadata for indexes the client never uses, on every cycle. Discovery requested `_cluster/state/metadata` for every index in `/_cat/shards` without cached routing metadata, but keeps the result only for indexes the client has sent a request to by name or looked up with `ShardMap`, `LookupShard` or `LookupDocShard`, so it fetched the rest again on the next cycle. A client that searches only wildcard patterns such as `logs-*` uses no concrete index by name, so on a cluster with thousands of indexes each cycle sent about a hundred requests and threw the results away. Discovery now fetches metadata only for those indexes ([#1395](https://github.com/opensearch-project/opensearch-go/pull/1395))
-
-### Security
-
-### Dependencies
 
 ## [5.2.1]
 
@@ -801,7 +807,8 @@ The 4.x release line is maintained on the [`v4`](https://github.com/opensearch-p
 - Bumps `github.com/stretchr/testify` from 1.8.0 to 1.8.1
 - Bumps `github.com/aws/aws-sdk-go` from 1.44.45 to 1.44.132
 
-[Unreleased]: https://github.com/opensearch-project/opensearch-go/compare/v5.2.1...HEAD
+[Unreleased]: https://github.com/opensearch-project/opensearch-go/compare/v5.2.2...HEAD
+[5.2.2]: https://github.com/opensearch-project/opensearch-go/compare/v5.2.1...v5.2.2
 [5.2.1]: https://github.com/opensearch-project/opensearch-go/compare/v5.2.0...v5.2.1
 [5.2.0]: https://github.com/opensearch-project/opensearch-go/compare/v5.1.3...v5.2.0
 [5.1.3]: https://github.com/opensearch-project/opensearch-go/compare/v5.1.2...v5.1.3
