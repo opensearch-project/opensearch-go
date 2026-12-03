@@ -283,9 +283,9 @@ type scheduler struct {
 	sealed []*buffer
 	// live holds every buffer that is not complete.
 	live map[*buffer]struct{}
-	// lastByID maps the id of a document that belongs to no shard to the buffer it
-	// was last added to, for as long as that buffer has not finished.
-	lastByID map[string]*buffer
+	// lastByID maps the order key of a document that belongs to no shard to the
+	// buffer it was last added to, for as long as that buffer has not finished.
+	lastByID map[orderKey]*buffer
 	// draining holds the indexes whose buffers a placementChanged is waiting out,
 	// from sealIndex until it has recorded the new placement. Each channel is closed
 	// by endDrain, when the index's shards have quiesced.
@@ -306,7 +306,7 @@ func newScheduler(bi *bulkClient) *scheduler {
 		nodes:  make(map[string]*nodeState),
 		live:   make(map[*buffer]struct{}),
 
-		lastByID: make(map[string]*buffer),
+		lastByID: make(map[orderKey]*buffer),
 		draining: make(map[string]chan struct{}),
 	}
 }
@@ -401,14 +401,13 @@ func (s *scheduler) sinkNode() *nodeState {
 	return best
 }
 
-// add places an item. key is nil for an item that belongs to no shard. order is
-// the id or routing value whose documents are written in the order they were
-// added, empty when there is no such order to keep. reserved is what the item
-// holds of the job's memory, and size the estimated size of its part of the
-// request body.
+// add places an item. key is nil for an item that belongs to no shard. order
+// names the documents written in the order they were added; see orderKey.
+// reserved is what the item holds of the job's memory, and size the estimated
+// size of its part of the request body.
 //
 // It must be called with the lock held.
-func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKey, node Node, order string) {
+func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKey, node Node, order orderKey) {
 	var ss *shardState
 	var ns *nodeState
 
@@ -444,7 +443,7 @@ func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKe
 	s.bi.stats.itemBytes.Add(uint64(max(item.bodyBytes, 0)))
 	storeMax(&s.bi.stats.maxItemBytes, uint64(max(item.bodyBytes, 0)))
 	s.trackBlocked(ss, blockedBefore)
-	if !ss.ordered && order != "" {
+	if !ss.ordered && order.ordered() {
 		s.orderAfterEarlier(b, order)
 	}
 	b.bytes += size
@@ -458,11 +457,11 @@ func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKe
 // orderAfterEarlier makes buffer b of documents that belong to no shard wait for
 // the earlier buffer that holds a document with the same order key, if that has
 // not finished. A shard's buffers go one at a time, but these may be out together,
-// and two requests that carry the same id could then reach the server in either
-// order. Buffers are filled one at a time, so a buffer only ever waits for an
-// earlier one and the waits cannot form a cycle. A stream whose ids do not repeat
-// within a buffer's lifetime never waits.
-func (s *scheduler) orderAfterEarlier(b *buffer, order string) {
+// and two requests that carry the same document could then reach the server in
+// either order. Buffers are filled one at a time, so a buffer only ever waits for
+// an earlier one and the waits cannot form a cycle. A stream whose keys do not
+// repeat within a buffer's lifetime never waits.
+func (s *scheduler) orderAfterEarlier(b *buffer, order orderKey) {
 	prev := s.lastByID[order]
 	s.lastByID[order] = b
 
@@ -719,7 +718,7 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 	b.finished = true
 	if !ss.ordered {
 		for _, item := range b.items {
-			if order := s.bi.orderKey(item); s.lastByID[order] == b {
+			if order := s.bi.orderKeyFor(item); s.lastByID[order] == b {
 				delete(s.lastByID, order)
 			}
 		}

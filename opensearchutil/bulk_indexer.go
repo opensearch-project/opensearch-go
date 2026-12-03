@@ -1130,18 +1130,62 @@ func rewindBody(body io.ReadSeeker) error {
 	return nil
 }
 
-// orderKey returns the value whose items are written in the order they were
-// added: the document id, or failing that the routing value. It is empty for an
-// item with neither, which has no order to keep.
-func (bi *bulkClient) orderKey(item BulkIndexerItem) string {
+// orderBy says what an orderKey's value is.
+type orderBy uint8
+
+const (
+	// orderNone is an item with neither a document id nor a routing value, which
+	// has no order to keep.
+	orderNone orderBy = iota
+	// orderByDocumentID is an item ordered by its document id.
+	orderByDocumentID
+	// orderByRouting is an item with no document id, ordered by its routing value:
+	// the item's, or the bulk client's when the item has none.
+	orderByRouting
+)
+
+// orderKey names the documents of no shard whose writes are sent in the order
+// they were added. Items with equal keys keep their order; items with different
+// keys do not wait for each other. A document id and a routing value that are
+// the same string are different keys, as is one id in two indexes.
+type orderKey struct {
+	// index is the item's index, or the bulk client's when the item names none.
+	index string
+	// value is the document id or the routing value, as by says.
+	value string
+	// by says what value is; orderNone, with index and value empty, for an item
+	// that has no order to keep.
+	by orderBy
+}
+
+// ordered reports whether items with key k keep the order they were added in.
+func (k orderKey) ordered() bool {
+	return k.by != orderNone
+}
+
+// orderKeyFor returns the key whose items are written in the order they were
+// added: the item's index with its document id, or failing that its routing
+// value. It is the zero orderKey, which is not ordered, for an item with
+// neither.
+func (bi *bulkClient) orderKeyFor(item BulkIndexerItem) orderKey {
+	var key orderKey
 	switch {
 	case item.DocumentID != "":
-		return item.DocumentID
+		key = orderKey{by: orderByDocumentID, value: item.DocumentID}
 	case item.Routing != nil && *item.Routing != "":
-		return *item.Routing
+		key = orderKey{by: orderByRouting, value: *item.Routing}
+	case bi.config.Routing != "":
+		key = orderKey{by: orderByRouting, value: bi.config.Routing}
 	default:
-		return bi.config.Routing
+		return orderKey{}
 	}
+
+	key.index = item.Index
+	if key.index == "" {
+		key.index = bi.config.Index
+	}
+
+	return key
 }
 
 func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
@@ -1215,7 +1259,7 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 				continue
 			}
 		}
-		bi.sched.add(item, size, held, key, node, bi.orderKey(item))
+		bi.sched.add(item, size, held, key, node, bi.orderKeyFor(item))
 		bi.sched.Unlock()
 
 		bi.stats.numAdded.Add(1)
