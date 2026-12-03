@@ -77,6 +77,7 @@ func TestProbeUnprovenConnection(t *testing.T) {
 
 			var requests atomic.Int64
 			tr := &Transport{
+				ctx:                         t.Context(),
 				healthCheckTimeout:          100 * time.Millisecond,
 				discoveryHealthCheckRetries: 2,
 				transport: mockhttp.NewRoundTripFunc(t, func(*http.Request) (*http.Response, error) {
