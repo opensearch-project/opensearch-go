@@ -401,9 +401,9 @@ func isPredeclaredIdent(s string) bool {
 // de-stutter for operation-specific types and prefix-free naming for shared
 // _common___ types.
 //
-// The name is derived from the key's joined form (see ir.SchemaKey.String), as
-// it always has been, so two keys that join alike derive one name. That is a
-// name collision, which the registry reports, not two schemas made one.
+// The name is derived from the key's joined form (see ir.SchemaKey.String), so
+// two keys that join alike derive one name. That is a name collision, which the
+// registry reports, not two schemas made one.
 //
 // When isRespBody is true, the function returns the response body type name
 // (e.g. "ClusterHealthResp") regardless of the local schema name.

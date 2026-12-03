@@ -27,7 +27,7 @@ import (
 // of any enumShape, should deliberately stay untyped.
 //
 //nolint:gochecknoglobals // const-ish read-only deny-list
-var stringEnumDenyList = set[string]{}
+var stringEnumDenyList = set[ir.SchemaKey]{}
 
 // constEnumValue pairs a wire value with its per-branch description and
 // version/deprecation metadata (used to annotate the generated const's doc).
@@ -89,7 +89,7 @@ const (
 // generation time rather than silent (mirrors typeRegistry.checkCollisions).
 type enumParser struct {
 	vr    VersionRange
-	deny  set[string]
+	deny  set[ir.SchemaKey]
 	warnW io.Writer
 }
 
@@ -162,7 +162,7 @@ func oneOfBranchOfType(s *openapi3.Schema, typ string) *openapi3.Schema {
 // set, and reports the shape the schema fits: enumShapeParam only when it uses
 // a spelling enumShapeConst does not accept.
 func (p enumParser) parse(typeName string, schemaKey ir.SchemaKey, schema *openapi3.Schema, allowParam bool) ([]constEnumValue, enumShape) {
-	if schema == nil || p.deny.has(schemaKey.String()) {
+	if schema == nil || p.deny.has(schemaKey) {
 		return nil, enumShapeNone
 	}
 	shape := enumShapeConst

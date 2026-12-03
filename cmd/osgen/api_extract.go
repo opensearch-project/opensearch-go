@@ -355,7 +355,7 @@ func buildAPIOperation(group string, ops []struct {
 		if mt := op.RequestBody.Value.Content.Get(contentNDJSON); mt != nil {
 			apiOp.IsNDJSON = true
 		} else if mt := op.RequestBody.Value.Content.Get(contentJSON); mt != nil && mt.Schema != nil {
-			name := refToSchemaKey(mt.Schema.Ref)
+			name := refSchemaName(mt.Schema.Ref)
 			if name == "" {
 				name = group + reqBodySuffix
 			}
@@ -474,7 +474,7 @@ func buildAPIOperation(group string, ops []struct {
 		if mt == nil {
 			continue
 		}
-		name := refToSchemaKey(mt.Schema.Ref)
+		name := refSchemaName(mt.Schema.Ref)
 		if name == "" {
 			name = group + respBodySuffix
 		}
@@ -703,7 +703,7 @@ func extractQueryParamsUnion(group string, ops []struct {
 					qp.IsList = cls.isList
 					qp.IsInt = cls.isInt
 					qp.IsFloat = cls.isFloat
-					qp.SchemaRef = ir.RootKey(refToSchemaKey(p.Schema.Ref))
+					qp.SchemaRef = refKey(p.Schema.Ref)
 					// Promote int -> *int and float64 -> *float64 for params
 					// whose 0 is a meaningful wire value, so it survives the
 					// != 0 emission guard.

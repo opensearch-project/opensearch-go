@@ -233,7 +233,7 @@ func collectRawMessageUses(spec *ir.Spec) []rawUse {
 	}
 
 	for _, t := range spec.Types {
-		addFields(t, schemaGroup(t.SchemaRef))
+		addFields(t, t.SchemaRef.Group())
 	}
 
 	sortAllowlistEntries(uses)

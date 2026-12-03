@@ -73,7 +73,7 @@ func (w *walker) walkSchema(ref *openapi3.SchemaRef, schemaKey ir.SchemaKey, gro
 // walkRef resolves a $ref schema, including alias/cycle detection and the
 // special-case for parent-scoped oneOf/anyOf unions.
 func (w *walker) walkRef(ref *openapi3.SchemaRef, schemaKey ir.SchemaKey, group string, isRespBody bool) string {
-	name := refToSchemaKey(ref.Ref)
+	name := refSchemaName(ref.Ref)
 	if goType, ok := isScalarAlias(name); ok {
 		return goType
 	}
@@ -129,7 +129,7 @@ func (w *walker) resolveRefUnion(ref *openapi3.SchemaRef, schemaKey ir.SchemaKey
 		return resolvedGoType, true
 	}
 
-	unionKey := ir.RootKey(refToSchemaKey(ref.Ref))
+	unionKey := refKey(ref.Ref)
 	if unionKey.IsZero() || w.nameTakenByOtherSchema(unionKey) {
 		unionKey = w.parentScopedUnionKey(ref, schemaKey)
 	}
@@ -163,7 +163,7 @@ func (w *walker) parentScopedUnionKey(ref *openapi3.SchemaRef, schemaKey ir.Sche
 	if unionName != schemaTypeName(parentKey, false) && unionName != schemaTypeName(parentKey, true) {
 		return schemaKey
 	}
-	if k := ir.RootKey(refToSchemaKey(ref.Ref)); !k.IsZero() {
+	if k := refKey(ref.Ref); !k.IsZero() {
 		return k
 	}
 	return schemaKey
@@ -201,7 +201,7 @@ func (w *walker) resolveNamedSchema(key ir.SchemaKey, schema *openapi3.Schema, g
 	// that triggered the traversal. This prevents cross-package misrouting
 	// when schema A references schema B from a different group.
 	ownerGroup := group
-	if g := schemaGroup(key); g != "" {
+	if g := key.Group(); g != "" {
 		ownerGroup = g
 	}
 
@@ -222,10 +222,7 @@ func (w *walker) resolveNamedSchema(key ir.SchemaKey, schema *openapi3.Schema, g
 		t.ExtraKeys = w.extraKeysFor(schema, t.Fields, key, group)
 	}
 
-	if registered, ok := w.registry.register(t); ok {
-		return registered.Name
-	}
-	return name
+	return w.registry.registeredName(t)
 }
 
 func (w *walker) resolveInlineSchema(schema *openapi3.Schema, schemaKey ir.SchemaKey, group string, isRespBody bool) string {
@@ -319,10 +316,7 @@ func (w *walker) resolveObjectSchema(schema *openapi3.Schema, schemaKey ir.Schem
 			Comment:   schema.Description,
 		}
 		t.ExtraKeys = w.extraKeysFor(schema, t.Fields, schemaKey, group)
-		if registered, ok := w.registry.register(t); ok {
-			return registered.Name
-		}
-		return name
+		return w.registry.registeredName(t)
 	}
 
 	// Empty object or additionalProperties: true.
@@ -385,10 +379,7 @@ func (w *walker) resolveAllOf(schema *openapi3.Schema, schemaKey ir.SchemaKey, g
 
 	t.ExtraKeys = w.extraKeysFor(schema, t.Fields, schemaKey, group)
 
-	if registered, ok := w.registry.register(t); ok {
-		return registered.Name
-	}
-	return name
+	return w.registry.registeredName(t)
 }
 
 // fieldKeyedSchemas lists the spec schemas that get a Fields map for their
@@ -398,8 +389,8 @@ func (w *walker) resolveAllOf(schema *openapi3.Schema, schemaKey ir.SchemaKey, g
 // not match is kept as raw JSON.
 //
 //nolint:gochecknoglobals // const-ish read-only lookup table
-var fieldKeyedSchemas = set[string]{
-	"_common.query_dsl___TermsQuery": {},
+var fieldKeyedSchemas = set[ir.SchemaKey]{
+	ir.RootKey("_common.query_dsl___TermsQuery"): {},
 }
 
 // extraKeysFor returns the open-keyed map a struct needs beside its fixed fields.
@@ -417,7 +408,7 @@ func (w *walker) extraKeysFor(schema *openapi3.Schema, fields []goField, key ir.
 	if x := w.aggregateExtraKeys(schema, fields); x != nil {
 		return x
 	}
-	if !fieldKeyedSchemas.has(key.String()) {
+	if !fieldKeyedSchemas.has(key) {
 		return nil
 	}
 	candidates := []*openapi3.Schema{schema}
@@ -471,7 +462,7 @@ func (w *walker) aggregateExtraKeys(schema *openapi3.Schema, fields []goField) *
 	}
 	return &extraKeys{
 		GoName:    "Aggregations",
-		ValueType: schemaTypeName(ir.RootKey(refToSchemaKey(aggregateSchemaRef)), false),
+		ValueType: schemaTypeName(refKey(aggregateSchemaRef), false),
 		Known:     w.knownKeys(fields),
 		KeyTitle:  "aggregation",
 		RawValue:  true,
@@ -638,14 +629,20 @@ func (w *walker) walkProperties(schema *openapi3.Schema, parentKey ir.SchemaKey,
 	return fields
 }
 
-// refToSchemaKey extracts the schema key from a $ref string.
+// refSchemaName extracts the component schema name from a $ref string.
 // e.g. "#/components/schemas/_common___ShardStatistics" -> "_common___ShardStatistics"
-func refToSchemaKey(ref string) string {
+func refSchemaName(ref string) string {
 	const prefix = "#/components/schemas/"
 	if strings.HasPrefix(ref, prefix) {
 		return ref[len(prefix):]
 	}
 	return ""
+}
+
+// refKey returns the root key of the component schema a $ref string names, or
+// the zero key for a ref that names none.
+func refKey(ref string) ir.SchemaKey {
+	return ir.RootKey(refSchemaName(ref))
 }
 
 // resolveSchemaAlias follows a chain of bare-$ref alias component schemas to the
@@ -671,7 +668,7 @@ func resolveSchemaAlias(key string, spec *openapi3.T) string {
 		if !ok || sr.Ref == "" {
 			return key
 		}
-		next := refToSchemaKey(sr.Ref)
+		next := refSchemaName(sr.Ref)
 		if next == "" {
 			return key
 		}

@@ -120,13 +120,13 @@ func TestEnumParser_ConstOneOf(t *testing.T) {
 	t.Run("honors the deny-list", func(t *testing.T) {
 		t.Parallel()
 		schema := &openapi3.Schema{OneOf: openapi3.SchemaRefs{constBranch("a", "", nil)}}
-		key := "x___Denied"
+		key := ir.RootKey("x___Denied")
 		// Clone the real deny-list as a starting point and add to the copy, so the
 		// test exercises deny behavior without mutating the package global (which
 		// other parallel tests read).
 		deny := stringEnumDenyList.clone()
 		deny.add(key)
-		_, shape := enumParser{deny: deny}.constOneOf("Denied", ir.RootKey(key), schema)
+		_, shape := enumParser{deny: deny}.constOneOf("Denied", key, schema)
 		require.Equal(t, enumShapeNone, shape)
 	})
 }

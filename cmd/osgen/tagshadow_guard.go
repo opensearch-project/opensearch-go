@@ -341,7 +341,7 @@ func collectTagShadows(spec *ir.Spec) []tagShadow {
 					ShadowedGoType: sf.Field.GoType,
 					Kind:           classifyShadow(f.GoType, sf.Field.GoType),
 					MakesOptional:  makesRequiredOptional(f, sf.Field),
-					group:          schemaGroup(t.SchemaRef),
+					group:          t.SchemaRef.Group(),
 				}
 				if seen.has(s.key()) {
 					continue

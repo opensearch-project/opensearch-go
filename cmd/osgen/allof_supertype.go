@@ -58,7 +58,7 @@ func (w *walker) conveysNoConcreteType(prop *openapi3.SchemaRef, visited set[str
 	}
 
 	if prop.Ref != "" {
-		key := refToSchemaKey(prop.Ref)
+		key := refSchemaName(prop.Ref)
 		target, ok := w.spec.Components.Schemas[key]
 		if !ok || target.Value == nil {
 			// A $ref we cannot resolve names some type we cannot inspect.
@@ -169,7 +169,7 @@ func (w *walker) walkAllOfChain(ref *openapi3.SchemaRef, key ir.SchemaKey, visit
 
 	s := ref.Value
 	if ref.Ref != "" {
-		name := refToSchemaKey(ref.Ref)
+		name := refSchemaName(ref.Ref)
 		target, ok := w.spec.Components.Schemas[name]
 		if !ok {
 			return false
@@ -281,7 +281,7 @@ func (w *walker) collapsesToBase(schema *openapi3.Schema) (string, bool) {
 				// Two bases: a real composition of distinct schemas.
 				return "", false
 			}
-			baseRef = refToSchemaKey(member.Ref)
+			baseRef = refSchemaName(member.Ref)
 			continue
 		}
 		if member.Value == nil {

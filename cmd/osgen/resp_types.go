@@ -178,6 +178,16 @@ func (r *typeRegistry) register(t *goType) (*goType, bool) {
 	return t, true
 }
 
+// registeredName registers t and returns the Go type name a reference to it
+// should use: the registered type's name, or goTypeRawMessage when t's name is
+// taken by another schema, so the reference never takes that schema's type.
+func (r *typeRegistry) registeredName(t *goType) string {
+	if registered, _ := r.register(t); registered != nil {
+		return registered.Name
+	}
+	return goTypeRawMessage
+}
+
 // recordCollision appends c unless a collision for the same dropped ref is
 // already recorded. A dropped ref can be re-attempted from multiple parent
 // fields during the walk; deduping keeps the reported count equal to the number
@@ -320,7 +330,7 @@ func (r *typeRegistry) forOperation(group string) []*goType {
 	var result []*goType
 	for _, ref := range r.order {
 		t := r.byRef[ref]
-		if !t.IsShared && schemaGroup(t.SchemaRef) == group {
+		if !t.IsShared && t.SchemaRef.Group() == group {
 			result = append(result, t)
 		}
 	}
@@ -338,7 +348,7 @@ func (r *typeRegistry) forOperation(group string) []*goType {
 // its own operation's Resp (its schema type is not otherwise emitted), so
 // emitting it here as a referenced sibling is correct and non-duplicative.
 func (r *typeRegistry) reachableFrom(startRef ir.SchemaKey) []*goType {
-	visited := make(map[ir.SchemaKey]bool)
+	visited := make(set[ir.SchemaKey])
 	var result []*goType
 
 	var walk func(ref ir.SchemaKey)
@@ -350,10 +360,10 @@ func (r *typeRegistry) reachableFrom(startRef ir.SchemaKey) []*goType {
 		for _, f := range t.Fields {
 			typeName := unwrapTypeName(f.GoType)
 			child, ok := r.byName[typeName]
-			if !ok || visited[child.SchemaRef] {
+			if !ok || visited.has(child.SchemaRef) {
 				continue
 			}
-			visited[child.SchemaRef] = true
+			visited.add(child.SchemaRef)
 			if !child.IsShared {
 				result = append(result, child)
 			}
@@ -362,10 +372,10 @@ func (r *typeRegistry) reachableFrom(startRef ir.SchemaKey) []*goType {
 		for _, b := range t.Branches {
 			typeName := unwrapTypeName(b.GoType)
 			child, ok := r.byName[typeName]
-			if !ok || visited[child.SchemaRef] {
+			if !ok || visited.has(child.SchemaRef) {
 				continue
 			}
-			visited[child.SchemaRef] = true
+			visited.add(child.SchemaRef)
 			if !child.IsShared {
 				result = append(result, child)
 			}
@@ -411,10 +421,4 @@ func (r *typeRegistry) promoteSharedDeps() {
 			}
 		}
 	}
-}
-
-// schemaGroup returns the group of a schema key's root.
-// e.g. "cluster.health___IndexHealthStats" -> "cluster.health"
-func schemaGroup(key ir.SchemaKey) string {
-	return key.Group()
 }

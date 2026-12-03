@@ -7,6 +7,7 @@
 package ir_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,8 +15,8 @@ import (
 	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
-// TestSchemaKeyString: a key renders as the joined form the generator has always
-// used, which type names, override tables and diagnostics are derived from.
+// TestSchemaKeyString: a key renders as its joined form, which type names,
+// override tables and diagnostics are derived from.
 func TestSchemaKeyString(t *testing.T) {
 	t.Parallel()
 
@@ -45,62 +46,83 @@ func TestSchemaKeyString(t *testing.T) {
 	}
 }
 
-// TestSchemaKeyEquality: two keys are equal exactly when they were built by the
-// same steps from the same root, even where their joined forms are the same
-// string.
-func TestSchemaKeyEquality(t *testing.T) {
+// TestSchemaKeyEqual: keys built by the same steps from the same root are
+// equal.
+func TestSchemaKeyEqual(t *testing.T) {
 	t.Parallel()
 
 	root := ir.RootKey("_common___Foo")
 
 	tests := []struct {
-		name      string
-		a, b      ir.SchemaKey
-		wantEqual bool
-		// renderAlike is a pair of distinct keys whose joined forms are the same
-		// string, which joining used to make one key.
-		renderAlike bool
+		name string
+		a, b ir.SchemaKey
 	}{
-		{name: "same root", a: ir.RootKey("_common___Foo"), b: root, wantEqual: true},
-		{name: "same path", a: root.Property("a").Item(), b: root.Property("a").Item(), wantEqual: true},
-		{name: "different roots", a: ir.RootKey("_common___Foo"), b: ir.RootKey("_common___Bar")},
-		{
-			name:        "a dotted property and a nested property",
-			a:           root.Property("routing.index"),
-			b:           root.Property("routing").Property("index"),
-			renderAlike: true,
-		},
-		{
-			name: "a property named fooItem and the items of foo",
-			a:    root.Property("fooItem"), b: root.Property("foo").Item(), renderAlike: true,
-		},
-		{
-			name: "a property named fooValue and the values of foo",
-			a:    root.Property("fooValue"), b: root.Property("foo").Value(), renderAlike: true,
-		},
-		{
-			name: "a property and a union branch of one name",
-			a:    root.Property("Object0"), b: root.Branch("Object0"), renderAlike: true,
-		},
-		{
-			name: "a root and a property that render alike",
-			a:    ir.RootKey("_common___Foo.a"), b: root.Property("a"), renderAlike: true,
-		},
+		{name: "same root", a: ir.RootKey("_common___Foo"), b: root},
+		{name: "same path", a: root.Property("a").Item(), b: root.Property("a").Item()},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if tt.wantEqual {
-				require.Equal(t, tt.a, tt.b)
-				return
-			}
-			if tt.renderAlike {
-				require.Equal(t, tt.a.String(), tt.b.String(), "the case must render alike to test anything")
-			}
+			require.Equal(t, tt.a, tt.b)
+		})
+	}
+}
+
+// TestSchemaKeyDistinct: keys built by different steps are distinct, including
+// pairs whose joined forms are the same string.
+func TestSchemaKeyDistinct(t *testing.T) {
+	t.Parallel()
+
+	root := ir.RootKey("_common___Foo")
+
+	tests := []struct {
+		name string
+		a, b ir.SchemaKey
+	}{
+		{name: "a dotted property and a nested property", a: root.Property("routing.index"), b: root.Property("routing").Property("index")},
+		{name: "a property named fooItem and the items of foo", a: root.Property("fooItem"), b: root.Property("foo").Item()},
+		{name: "a property named fooValue and the values of foo", a: root.Property("fooValue"), b: root.Property("foo").Value()},
+		{name: "a property and a union branch of one name", a: root.Property("Object0"), b: root.Branch("Object0")},
+		{name: "a root and a property that render alike", a: ir.RootKey("_common___Foo.a"), b: root.Property("a")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tt.a.String(), tt.b.String(), "the case must render alike to test anything")
 			require.NotEqual(t, tt.a, tt.b)
 		})
+	}
+}
+
+// TestSchemaKeyDifferentRoots: keys of different roots are distinct.
+func TestSchemaKeyDifferentRoots(t *testing.T) {
+	t.Parallel()
+
+	require.NotEqual(t, ir.RootKey("_common___Foo"), ir.RootKey("_common___Bar"))
+}
+
+// TestSchemaKeyConcurrentIntern: keys built for one path on many goroutines at
+// once are all equal, since every caller shares the one intern table.
+func TestSchemaKeyConcurrentIntern(t *testing.T) {
+	t.Parallel()
+
+	const workers = 32
+
+	keys := make([]ir.SchemaKey, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			keys[i] = ir.RootKey("_common___Concurrent").Property("a").Item().Property("b")
+		})
+	}
+	wg.Wait()
+
+	for _, k := range keys[1:] {
+		require.Equal(t, keys[0], k)
 	}
 }
 

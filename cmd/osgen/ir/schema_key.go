@@ -32,12 +32,11 @@ const (
 // a root, then a step at a time. Keys are comparable, and two keys are equal
 // exactly when they were built by the same steps from the same root.
 //
-// The generator once identified schemas by joining that path into a string,
-// which [SchemaKey.String] still renders for naming and diagnostics. Joining
-// made distinct paths equal: a property named "routing.index" and the property
-// "index" of a property "routing" both joined to "<root>.routing.index", as did
-// a property named "fooItem" and the items of "foo". A SchemaKey keeps each
-// apart.
+// [SchemaKey.String] joins the path into one string for naming and
+// diagnostics, and that joined form is not unique: a property named
+// "routing.index" and the property "index" of a property "routing" both join
+// to "<root>.routing.index", as do a property named "fooItem" and the items of
+// "foo". A SchemaKey keeps each apart.
 //
 // The zero SchemaKey identifies no schema.
 type SchemaKey struct {
@@ -60,6 +59,9 @@ type keyEdge struct {
 	name   string
 }
 
+// keyIntern holds every key ever built and never shrinks. That is fine for a
+// generator run, which builds a bounded set of keys and exits.
+//
 //nolint:gochecknoglobals // the intern table must be shared for keys to compare equal
 var keyIntern = struct {
 	sync.Mutex
@@ -81,9 +83,8 @@ func intern(parent *keyNode, step KeyStep, name string) SchemaKey {
 	return SchemaKey{n: n}
 }
 
-// join renders a step onto its parent's joined form, in the form the generator
-// has always used: "." before a property or a branch, "Item" after an array,
-// "Value" after a map.
+// join renders a step onto its parent's joined form: "." before a property or
+// a branch, "Item" after an array, "Value" after a map.
 func join(parent *keyNode, step KeyStep, name string) string {
 	if parent == nil {
 		return name

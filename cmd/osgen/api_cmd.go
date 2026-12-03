@@ -519,7 +519,7 @@ func populateResponseTypes(ops []apiOperation, spec *openapi3.T, registry *typeR
 
 	// Track which types have already been assigned to an operation's SiblingTypes
 	// to avoid emitting the same type in multiple files within the same package.
-	claimed := make(map[ir.SchemaKey]bool)
+	claimed := make(set[ir.SchemaKey])
 
 	for i := range ops {
 		ref := ops[i].ResponseRef
@@ -544,9 +544,9 @@ func populateResponseTypes(ops []apiOperation, spec *openapi3.T, registry *typeR
 
 		// Collect non-shared sibling types reachable from this response.
 		for _, st := range registry.reachableFrom(ref) {
-			if !claimed[st.SchemaRef] {
+			if !claimed.has(st.SchemaRef) {
 				ops[i].SiblingTypes = append(ops[i].SiblingTypes, st)
-				claimed[st.SchemaRef] = true
+				claimed.add(st.SchemaRef)
 			}
 		}
 	}
@@ -556,13 +556,13 @@ func populateResponseTypes(ops []apiOperation, spec *openapi3.T, registry *typeR
 // classifyUnregisteredResp handles operations whose Resp struct is not in the
 // registry: classifies the response shape (map/array/raw) and gathers the
 // sibling types that belong with it.
-func classifyUnregisteredResp(op *apiOperation, spec *openapi3.T, registry *typeRegistry, claimed map[ir.SchemaKey]bool) {
+func classifyUnregisteredResp(op *apiOperation, spec *openapi3.T, registry *typeRegistry, claimed set[ir.SchemaKey]) {
 	classifyRespShape(op, spec, registry)
 
 	for _, st := range registry.forOperation(op.Group) {
-		if !st.IsResp && !st.IsShared && !claimed[st.SchemaRef] {
+		if !st.IsResp && !st.IsShared && !claimed.has(st.SchemaRef) {
 			op.SiblingTypes = append(op.SiblingTypes, st)
-			claimed[st.SchemaRef] = true
+			claimed.add(st.SchemaRef)
 		}
 	}
 
@@ -570,14 +570,14 @@ func classifyUnregisteredResp(op *apiOperation, spec *openapi3.T, registry *type
 		return
 	}
 	et := op.RespElemType
-	if !claimed[et.SchemaRef] {
+	if !claimed.has(et.SchemaRef) {
 		op.SiblingTypes = append(op.SiblingTypes, et)
-		claimed[et.SchemaRef] = true
+		claimed.add(et.SchemaRef)
 	}
 	for _, dep := range registry.reachableFrom(et.SchemaRef) {
-		if !claimed[dep.SchemaRef] {
+		if !claimed.has(dep.SchemaRef) {
 			op.SiblingTypes = append(op.SiblingTypes, dep)
-			claimed[dep.SchemaRef] = true
+			claimed.add(dep.SchemaRef)
 		}
 	}
 }
@@ -617,16 +617,16 @@ func populateRequestBodyTypes(ops []apiOperation, spec *openapi3.T, registry *ty
 
 	// Build a set of schema refs already claimed by response siblings so we
 	// don't emit the same type twice in the same file.
-	respClaimed := make(map[ir.SchemaKey]bool)
+	respClaimed := make(set[ir.SchemaKey])
 	for _, op := range ops {
 		for _, st := range op.SiblingTypes {
-			respClaimed[st.SchemaRef] = true
+			respClaimed.add(st.SchemaRef)
 		}
 	}
 
 	// Track types claimed across request body operations to avoid emitting
 	// the same type in multiple files within the same package.
-	claimed := make(map[ir.SchemaKey]bool)
+	claimed := make(set[ir.SchemaKey])
 
 	for i := range ops {
 		ref := ops[i].RequestRef
@@ -650,15 +650,15 @@ func populateRequestBodyTypes(ops []apiOperation, spec *openapi3.T, registry *ty
 		ops[i].ReqBodyIsShared = bodyType.IsShared
 
 		// Include the body type itself when it's local and unclaimed.
-		if !bodyType.IsShared && !respClaimed[bodyType.SchemaRef] && !claimed[bodyType.SchemaRef] {
+		if !bodyType.IsShared && !respClaimed.has(bodyType.SchemaRef) && !claimed.has(bodyType.SchemaRef) {
 			ops[i].ReqBodySiblings = append(ops[i].ReqBodySiblings, bodyType)
-			claimed[bodyType.SchemaRef] = true
+			claimed.add(bodyType.SchemaRef)
 		}
 
 		for _, st := range registry.reachableFrom(ref) {
-			if !st.IsShared && !respClaimed[st.SchemaRef] && !claimed[st.SchemaRef] {
+			if !st.IsShared && !respClaimed.has(st.SchemaRef) && !claimed.has(st.SchemaRef) {
 				ops[i].ReqBodySiblings = append(ops[i].ReqBodySiblings, st)
-				claimed[st.SchemaRef] = true
+				claimed.add(st.SchemaRef)
 			}
 		}
 	}
@@ -731,7 +731,7 @@ func typeListParamEnum(w *walker, qp *apiQueryParam, schema *openapi3.Schema, gr
 		return
 	}
 	elemRef := arr.Items
-	elemName := refToSchemaKey(elemRef.Ref)
+	elemName := refSchemaName(elemRef.Ref)
 	elem, ok := w.spec.Components.Schemas[elemName]
 	if !ok || elem.Value == nil {
 		return
@@ -780,20 +780,20 @@ func classifyRespShape(op *apiOperation, spec *openapi3.T, registry *typeRegistr
 // classifyRespUnionAsRaw handles response schemas that resolved to a union type.
 // The Resp struct stores raw JSON (RespShapeRaw) for perfect round-trip fidelity,
 // and the union type is included as a sibling so callers can decode on demand.
-func classifyRespUnionAsRaw(op *apiOperation, registry *typeRegistry, claimed map[ir.SchemaKey]bool) {
+func classifyRespUnionAsRaw(op *apiOperation, registry *typeRegistry, claimed set[ir.SchemaKey]) {
 	op.RespShape = ir.RespShapeRaw
 	for _, st := range registry.forOperation(op.Group) {
-		if !st.IsResp && !st.IsShared && !claimed[st.SchemaRef] {
+		if !st.IsResp && !st.IsShared && !claimed.has(st.SchemaRef) {
 			op.SiblingTypes = append(op.SiblingTypes, st)
-			claimed[st.SchemaRef] = true
+			claimed.add(st.SchemaRef)
 		}
 	}
 	// Pull in types reachable from the response union (branch types may
 	// belong to a different schema group).
 	for _, dep := range registry.reachableFrom(op.ResponseRef) {
-		if !dep.IsShared && !claimed[dep.SchemaRef] {
+		if !dep.IsShared && !claimed.has(dep.SchemaRef) {
 			op.SiblingTypes = append(op.SiblingTypes, dep)
-			claimed[dep.SchemaRef] = true
+			claimed.add(dep.SchemaRef)
 		}
 	}
 }
@@ -806,7 +806,7 @@ func resolveResponseSchema(op *apiOperation, spec *openapi3.T) *openapi3.Schema 
 			return op.ResponseSchemaRef.Value
 		}
 		if op.ResponseSchemaRef.Ref != "" {
-			key := refToSchemaKey(op.ResponseSchemaRef.Ref)
+			key := refSchemaName(op.ResponseSchemaRef.Ref)
 			if s, ok := spec.Components.Schemas[key]; ok && s.Value != nil {
 				return s.Value
 			}
@@ -827,7 +827,7 @@ func resolveElemType(ref *openapi3.SchemaRef, registry *typeRegistry) *goType {
 		return nil
 	}
 	if ref.Ref != "" {
-		key := ir.RootKey(refToSchemaKey(ref.Ref))
+		key := refKey(ref.Ref)
 		if t, ok := registry.lookup(key); ok {
 			return t
 		}

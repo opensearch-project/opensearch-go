@@ -132,7 +132,7 @@ func (w *walker) resolveUnionType(schema *openapi3.Schema, schemaKey ir.SchemaKe
 	renameBranchesShadowingTypeNames(name, classified)
 
 	ownerGroup := group
-	if g := schemaGroup(schemaKey); g != "" {
+	if g := schemaKey.Group(); g != "" {
 		ownerGroup = g
 	}
 
@@ -150,13 +150,7 @@ func (w *walker) resolveUnionType(schema *openapi3.Schema, schemaKey ir.SchemaKe
 		t.Discriminator = disc
 	}
 
-	if registered, ok := w.registry.register(t); ok {
-		return registered.Name
-	}
-	if existing, ok := w.registry.lookup(schemaKey); ok {
-		return existing.Name
-	}
-	return name
+	return w.registry.registeredName(t)
 }
 
 // resolveDiscriminatorFields records, for each branch of every discriminated
@@ -473,7 +467,7 @@ func isObjectShaped(s *openapi3.Schema) bool {
 // Handles aliases (scalar primitives), primitive results from named schemas,
 // map and slice composite types, and named object refs.
 func (w *walker) classifyRefBranch(ref *openapi3.SchemaRef, parentKey ir.SchemaKey, group string) unionBranch {
-	name := refToSchemaKey(ref.Ref)
+	name := refSchemaName(ref.Ref)
 	if goType, ok := isScalarAlias(name); ok {
 		return unionBranch{
 			Name:       primitiveBranchName(goType),

@@ -171,7 +171,7 @@ func countRefsTo(ref *openapi3.SchemaRef, key string) int {
 		return 0
 	}
 	if ref.Ref != "" {
-		if refToSchemaKey(ref.Ref) == key {
+		if refSchemaName(ref.Ref) == key {
 			return 1
 		}
 		return 0
@@ -276,7 +276,7 @@ func collapseTargetOf(schema *openapi3.Schema) (string, bool) {
 			if target != "" {
 				return "", false
 			}
-			target = refToSchemaKey(member.Ref)
+			target = refSchemaName(member.Ref)
 			continue
 		}
 		if member.Value == nil {

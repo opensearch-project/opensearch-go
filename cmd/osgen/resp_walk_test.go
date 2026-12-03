@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -985,7 +986,8 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			// own name in its non-resp form (a _common parent, where both forms are
 			// equal): the FIRST operand of the parent-name check. Taking the
 			// parent-scoped key would drop the parent, so the referenced key is used
-			// despite being taken -- the union is lost rather than the parent.
+			// despite being taken: the union is lost rather than the parent, and the
+			// field falls back to raw JSON rather than taking the squatter's type.
 			name:            "taken ref name plus non-resp parent collision keeps ref key",
 			parentKey:       "tasks._common___TaskListResponseBase",
 			field:           "tasks",
@@ -993,7 +995,7 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			matchForm:       "false",
 			wantParentName:  "TasksTaskListRespBase",
 			wantUnionKey:    ir.RootKey(infosKey),
-			wantFieldType:   "*TasksTaskInfos",
+			wantFieldType:   goTypeRawMessage,
 		},
 		{
 			// Same, isolating the SECOND operand: a non-_common parent whose two name
@@ -1006,7 +1008,7 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			matchForm:       "true",
 			wantParentName:  "TasksResp",
 			wantUnionKey:    ir.RootKey(infosKey),
-			wantFieldType:   "*TasksTaskInfos",
+			wantFieldType:   goTypeRawMessage,
 		},
 	}
 
@@ -1447,7 +1449,7 @@ func TestRefToSchemaKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, refToSchemaKey(tt.ref))
+			require.Equal(t, tt.want, refSchemaName(tt.ref))
 		})
 	}
 }
@@ -1468,7 +1470,7 @@ func TestResolveSchemaAlias(t *testing.T) {
 		"grp___Ping": alias("grp___Pong"),
 		"grp___Pong": alias("grp___Ping"),
 		// A component whose Ref is not a #/components/schemas/ ref (e.g. an
-		// external or otherwise unparseable ref): refToSchemaKey returns "",
+		// external or otherwise unparseable ref): refSchemaName returns "",
 		// so resolution stops and returns the input key unchanged.
 		"grp___External": {Ref: "https://example.com/schema.json#/X", Value: openapi3.NewObjectSchema()},
 	}}}
@@ -1688,11 +1690,9 @@ func TestWalkerExtraKeysAggregate(t *testing.T) {
 
 // TestWalkerKeepsPathsThatJoinAlikeDistinct: two schemas reached by different
 // paths are different schemas, even where their paths join to the same string.
-// When joined strings identified schemas, the second path was handed the first
-// path's type as if it were the same schema, with no warning, so a field took a
-// type that described another field. With keys that keep each path apart, each
-// path registers its own type, and the two derive one Go name, so the clash is
-// recorded as a name collision that generation reports.
+// Each path registers under its own key, and since the two derive one Go name,
+// the second is recorded as a name collision and its field falls back to raw
+// JSON rather than taking the first path's type, which describes another field.
 func TestWalkerKeepsPathsThatJoinAlikeDistinct(t *testing.T) {
 	t.Parallel()
 
@@ -1757,6 +1757,12 @@ func TestWalkerKeepsPathsThatJoinAlikeDistinct(t *testing.T) {
 			require.False(t, ok, "the second path must not be handed the first path's type")
 			require.Len(t, reg.collisions, 1, "the clash of derived names must be recorded")
 			require.Equal(t, nameCollision{Name: firstType.Name, KeptRef: tt.firstKey, DroppedRef: tt.secondKey}, reg.collisions[0])
+
+			parentType, ok := reg.lookup(ir.RootKey("_common___Parent"))
+			require.True(t, ok)
+			idx := slices.IndexFunc(parentType.Fields, func(f goField) bool { return f.JSONName == tt.secondName })
+			require.NotEqual(t, -1, idx, "the parent must have the second property")
+			require.Equal(t, goTypeRawMessage, parentType.Fields[idx].GoType, "the second field must not take the first path's type")
 		})
 	}
 }
