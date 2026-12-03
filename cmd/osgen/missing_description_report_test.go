@@ -27,14 +27,14 @@ func TestCollectMissingDescriptions(t *testing.T) {
 		{
 			name: "type with no description",
 			spec: &ir.Spec{Types: []*ir.Type{{
-				Name: "SearchHit", SchemaRef: "_core.search___Hit", Scope: ir.ScopeShared,
+				Name: "SearchHit", SchemaRef: ir.RootKey("_core.search___Hit"), Scope: ir.ScopeShared,
 			}}},
 			want: []string{"SearchHit"},
 		},
 		{
 			name: "type with a description is not reported",
 			spec: &ir.Spec{Types: []*ir.Type{{
-				Name: "SearchHit", SchemaRef: "_core.search___Hit", Scope: ir.ScopeShared,
+				Name: "SearchHit", SchemaRef: ir.RootKey("_core.search___Hit"), Scope: ir.ScopeShared,
 				Comment: "A single search hit.",
 			}}},
 			want: nil,
@@ -135,8 +135,8 @@ func TestCollectMissingDescriptions(t *testing.T) {
 			// description gap there is not actionable upstream.
 			name: "unclaimed local registry types are skipped",
 			spec: &ir.Spec{Types: []*ir.Type{
-				{Name: "MultisearchBody", SchemaRef: "_core.msearch___MultisearchBody", Scope: ir.ScopeLocal},
-				{Name: "Claimed", SchemaRef: "_common___Claimed", Scope: ir.ScopeShared},
+				{Name: "MultisearchBody", SchemaRef: ir.RootKey("_core.msearch___MultisearchBody"), Scope: ir.ScopeLocal},
+				{Name: "Claimed", SchemaRef: ir.RootKey("_common___Claimed"), Scope: ir.ScopeShared},
 			}},
 			want: []string{"Claimed"},
 		},
@@ -216,14 +216,14 @@ func TestReportMissingDescriptions(t *testing.T) {
 
 	spec := &ir.Spec{Types: []*ir.Type{
 		{
-			Name: "SearchHit", SchemaRef: "_core.search___Hit", Scope: ir.ScopeShared,
+			Name: "SearchHit", SchemaRef: ir.RootKey("_core.search___Hit"), Scope: ir.ScopeShared,
 			Fields: []ir.Field{
 				{GoName: "Index", JSONName: "_index", Comment: "The index name."},
 				{GoName: "Score", JSONName: "_score"},
 			},
 		},
 		{
-			Name: "RestStatus", SchemaRef: "_common___RestStatus", Scope: ir.ScopeShared,
+			Name: "RestStatus", SchemaRef: ir.RootKey("_common___RestStatus"), Scope: ir.ScopeShared,
 			Kind: ir.TypeStringEnum, Comment: "An HTTP status.",
 			EnumMembers: []ir.EnumMember{{ConstName: "RestStatusNotFound", Value: "NOT_FOUND"}},
 		},

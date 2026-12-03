@@ -477,7 +477,7 @@ func populateResponseTypes(ops []apiOperation, spec *openapi3.T, registry *typeR
 	w := &walker{
 		registry: registry,
 		spec:     spec,
-		inFlight: make(set[string]),
+		inFlight: make(set[ir.SchemaKey]),
 		vrange:   vrange,
 		warnOut:  os.Stderr,
 	}
@@ -485,10 +485,10 @@ func populateResponseTypes(ops []apiOperation, spec *openapi3.T, registry *typeR
 	// Walk all response schemas to build the full type registry.
 	for i := range ops {
 		ref := ops[i].ResponseRef
-		if ref == "" {
+		if ref.IsZero() {
 			continue
 		}
-		schemaRef, ok := spec.Components.Schemas[ref]
+		schemaRef, ok := spec.Components.Schemas[ref.Name()]
 		if !ok {
 			// Inline response schema (defined in components/responses, not
 			// components/schemas). Use the resolved SchemaRef directly.
@@ -519,11 +519,11 @@ func populateResponseTypes(ops []apiOperation, spec *openapi3.T, registry *typeR
 
 	// Track which types have already been assigned to an operation's SiblingTypes
 	// to avoid emitting the same type in multiple files within the same package.
-	claimed := make(map[string]bool)
+	claimed := make(map[ir.SchemaKey]bool)
 
 	for i := range ops {
 		ref := ops[i].ResponseRef
-		if ref == "" {
+		if ref.IsZero() {
 			continue
 		}
 		respType, ok := registry.lookup(ref)
@@ -556,7 +556,7 @@ func populateResponseTypes(ops []apiOperation, spec *openapi3.T, registry *typeR
 // classifyUnregisteredResp handles operations whose Resp struct is not in the
 // registry: classifies the response shape (map/array/raw) and gathers the
 // sibling types that belong with it.
-func classifyUnregisteredResp(op *apiOperation, spec *openapi3.T, registry *typeRegistry, claimed map[string]bool) {
+func classifyUnregisteredResp(op *apiOperation, spec *openapi3.T, registry *typeRegistry, claimed map[ir.SchemaKey]bool) {
 	classifyRespShape(op, spec, registry)
 
 	for _, st := range registry.forOperation(op.Group) {
@@ -595,7 +595,7 @@ func populateRequestBodyTypes(ops []apiOperation, spec *openapi3.T, registry *ty
 	w := &walker{
 		registry: registry,
 		spec:     spec,
-		inFlight: make(set[string]),
+		inFlight: make(set[ir.SchemaKey]),
 		vrange:   vrange,
 		warnOut:  os.Stderr,
 	}
@@ -603,10 +603,10 @@ func populateRequestBodyTypes(ops []apiOperation, spec *openapi3.T, registry *ty
 	// Walk all request body schemas to register types.
 	for i := range ops {
 		ref := ops[i].RequestRef
-		if ref == "" {
+		if ref.IsZero() {
 			continue
 		}
-		if schemaRef, ok := spec.Components.Schemas[ref]; ok {
+		if schemaRef, ok := spec.Components.Schemas[ref.Name()]; ok {
 			w.walkSchema(schemaRef, ref, ops[i].Group, false)
 			continue
 		}
@@ -617,7 +617,7 @@ func populateRequestBodyTypes(ops []apiOperation, spec *openapi3.T, registry *ty
 
 	// Build a set of schema refs already claimed by response siblings so we
 	// don't emit the same type twice in the same file.
-	respClaimed := make(map[string]bool)
+	respClaimed := make(map[ir.SchemaKey]bool)
 	for _, op := range ops {
 		for _, st := range op.SiblingTypes {
 			respClaimed[st.SchemaRef] = true
@@ -626,11 +626,11 @@ func populateRequestBodyTypes(ops []apiOperation, spec *openapi3.T, registry *ty
 
 	// Track types claimed across request body operations to avoid emitting
 	// the same type in multiple files within the same package.
-	claimed := make(map[string]bool)
+	claimed := make(map[ir.SchemaKey]bool)
 
 	for i := range ops {
 		ref := ops[i].RequestRef
-		if ref == "" {
+		if ref.IsZero() {
 			continue
 		}
 		bodyType, ok := registry.lookup(ref)
@@ -640,7 +640,7 @@ func populateRequestBodyTypes(ops []apiOperation, spec *openapi3.T, registry *ty
 
 		// Bare objects (no fields, not a union) stay as io.Reader.
 		if len(bodyType.Fields) == 0 && !bodyType.IsUnion {
-			ops[i].RequestRef = ""
+			ops[i].RequestRef = ir.SchemaKey{}
 			continue
 		}
 
@@ -687,7 +687,7 @@ func typeQueryParamEnums(ops []apiOperation, spec *openapi3.T, registry *typeReg
 	w := &walker{
 		registry: registry,
 		spec:     spec,
-		inFlight: make(set[string]),
+		inFlight: make(set[ir.SchemaKey]),
 		vrange:   vrange,
 		warnOut:  os.Stderr,
 
@@ -700,10 +700,10 @@ func typeQueryParamEnums(ops []apiOperation, spec *openapi3.T, registry *typeReg
 			qp := &op.QueryParams[j]
 			// Only string and string-list params backed by a component $ref are
 			// candidates; duration/bool/int params keep their existing handling.
-			if qp.SchemaRef == "" || qp.IsDuration || qp.IsBool || qp.IsInt {
+			if qp.SchemaRef.IsZero() || qp.IsDuration || qp.IsBool || qp.IsInt {
 				continue
 			}
-			schemaRef, ok := spec.Components.Schemas[qp.SchemaRef]
+			schemaRef, ok := spec.Components.Schemas[qp.SchemaRef.Name()]
 			if !ok || schemaRef.Value == nil {
 				continue
 			}
@@ -731,11 +731,12 @@ func typeListParamEnum(w *walker, qp *apiQueryParam, schema *openapi3.Schema, gr
 		return
 	}
 	elemRef := arr.Items
-	key := refToSchemaKey(elemRef.Ref)
-	elem, ok := w.spec.Components.Schemas[key]
+	elemName := refToSchemaKey(elemRef.Ref)
+	elem, ok := w.spec.Components.Schemas[elemName]
 	if !ok || elem.Value == nil {
 		return
 	}
+	key := ir.RootKey(elemName)
 	name, ok := w.resolveStringEnumConst(key, elem.Value, group)
 	if !ok {
 		return
@@ -779,7 +780,7 @@ func classifyRespShape(op *apiOperation, spec *openapi3.T, registry *typeRegistr
 // classifyRespUnionAsRaw handles response schemas that resolved to a union type.
 // The Resp struct stores raw JSON (RespShapeRaw) for perfect round-trip fidelity,
 // and the union type is included as a sibling so callers can decode on demand.
-func classifyRespUnionAsRaw(op *apiOperation, registry *typeRegistry, claimed map[string]bool) {
+func classifyRespUnionAsRaw(op *apiOperation, registry *typeRegistry, claimed map[ir.SchemaKey]bool) {
 	op.RespShape = ir.RespShapeRaw
 	for _, st := range registry.forOperation(op.Group) {
 		if !st.IsResp && !st.IsShared && !claimed[st.SchemaRef] {
@@ -812,7 +813,7 @@ func resolveResponseSchema(op *apiOperation, spec *openapi3.T) *openapi3.Schema 
 		}
 	}
 	if spec.Components != nil && spec.Components.Schemas != nil {
-		if s, ok := spec.Components.Schemas[op.ResponseRef]; ok && s.Value != nil {
+		if s, ok := spec.Components.Schemas[op.ResponseRef.Name()]; ok && s.Value != nil {
 			return s.Value
 		}
 	}
@@ -826,7 +827,7 @@ func resolveElemType(ref *openapi3.SchemaRef, registry *typeRegistry) *goType {
 		return nil
 	}
 	if ref.Ref != "" {
-		key := refToSchemaKey(ref.Ref)
+		key := ir.RootKey(refToSchemaKey(ref.Ref))
 		if t, ok := registry.lookup(key); ok {
 			return t
 		}
@@ -852,11 +853,11 @@ type typeUsage struct {
 // Types shared within the same package don't need promotion since all files
 // in a Go package can access each other's declarations.
 func promoteMultiUseTypes(ops []apiOperation, registry *typeRegistry, groupPkgs map[string]string) {
-	uses := make(map[string]*typeUsage)
+	uses := make(map[ir.SchemaKey]*typeUsage)
 
 	for _, op := range ops {
 		ref := op.ResponseRef
-		if ref == "" {
+		if ref.IsZero() {
 			continue
 		}
 		respType, ok := registry.lookup(ref)
@@ -899,7 +900,9 @@ func promoteMultiUseTypes(ops []apiOperation, registry *typeRegistry, groupPkgs 
 
 // collectTypeRefs recursively finds all type refs used by an operation's
 // response schema and records which operation groups use each type.
-func collectTypeRefs(group, ref string, registry *typeRegistry, uses map[string]*typeUsage, groupPkgs map[string]string) {
+func collectTypeRefs(
+	group string, ref ir.SchemaKey, registry *typeRegistry, uses map[ir.SchemaKey]*typeUsage, groupPkgs map[string]string,
+) {
 	t, ok := registry.lookup(ref)
 	if !ok || t.IsResp {
 		return

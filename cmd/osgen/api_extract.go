@@ -70,7 +70,7 @@ type apiOperation struct {
 	HasBody           bool
 	PathFields        []apiPathField
 	QueryParams       []apiQueryParam
-	ResponseRef       string // schema key for the JSON 2xx response body (e.g. "cluster.health___HealthResponseBody")
+	ResponseRef       ir.SchemaKey // schema key for the JSON 2xx response body (e.g. "cluster.health___HealthResponseBody")
 
 	// ErrorWrappers lists the partial-failure wrapper-schema names this
 	// operation may surface alongside its primary 2xx response. Populated
@@ -85,7 +85,7 @@ type apiOperation struct {
 	// body, used to walk inline schemas that aren't in Components.Schemas.
 	ResponseSchemaRef *openapi3.SchemaRef
 
-	RequestRef       string              // schema key for request body (e.g. "ml.register_model___Body")
+	RequestRef       ir.SchemaKey        // schema key for request body (e.g. "ml.register_model___Body")
 	RequestSchemaRef *openapi3.SchemaRef // resolved request body schema
 	IsNDJSON         bool                // true for application/x-ndjson request bodies
 
@@ -123,10 +123,12 @@ type apiPathField struct {
 // apiQueryParam is one query parameter exposed on the Params struct.
 // Each field maps to a URL query key in the OpenSearch REST API.
 type apiQueryParam struct {
-	GoName            string // exported Go field name
-	ParamName         string // wire name used in the query string (e.g. "wait_for_active_shards")
-	GoType            string // Go type for the field (e.g. "string", "bool", "time.Duration")
-	SchemaRef         string // component schema key when the param schema is a $ref (e.g. "_common___TimeUnit"); "" for inline schemas
+	GoName    string // exported Go field name
+	ParamName string // wire name used in the query string (e.g. "wait_for_active_shards")
+	GoType    string // Go type for the field (e.g. "string", "bool", "time.Duration")
+	// SchemaRef is the component schema key when the param schema is a $ref
+	// (e.g. "_common___TimeUnit"), and the zero key for an inline schema.
+	SchemaRef         ir.SchemaKey
 	Description       string // human-readable description from the spec
 	Default           string // server default value (e.g. "true", "30s")
 	IsDuration        bool   // true if the value encodes as an OpenSearch duration string
@@ -353,10 +355,11 @@ func buildAPIOperation(group string, ops []struct {
 		if mt := op.RequestBody.Value.Content.Get(contentNDJSON); mt != nil {
 			apiOp.IsNDJSON = true
 		} else if mt := op.RequestBody.Value.Content.Get(contentJSON); mt != nil && mt.Schema != nil {
-			apiOp.RequestRef = refToSchemaKey(mt.Schema.Ref)
-			if apiOp.RequestRef == "" {
-				apiOp.RequestRef = group + reqBodySuffix
+			name := refToSchemaKey(mt.Schema.Ref)
+			if name == "" {
+				name = group + reqBodySuffix
 			}
+			apiOp.RequestRef = ir.RootKey(name)
 			apiOp.RequestSchemaRef = mt.Schema
 		}
 	}
@@ -471,16 +474,16 @@ func buildAPIOperation(group string, ops []struct {
 		if mt == nil {
 			continue
 		}
-		apiOp.ResponseRef = refToSchemaKey(mt.Schema.Ref)
-		if apiOp.ResponseRef == "" {
-			apiOp.ResponseRef = group + respBodySuffix
+		name := refToSchemaKey(mt.Schema.Ref)
+		if name == "" {
+			name = group + respBodySuffix
 		}
 		// Follow bare-$ref alias chains (a component schema that is just
 		// `$ref: <other>` with no own properties) to the terminal schema key.
 		// The walker registers the terminal type under its own key, so an
 		// unresolved alias key would miss registry.lookup and degrade the whole
 		// response to raw json.RawMessage.
-		apiOp.ResponseRef = resolveSchemaAlias(apiOp.ResponseRef, spec)
+		apiOp.ResponseRef = ir.RootKey(resolveSchemaAlias(name, spec))
 		apiOp.ResponseSchemaRef = mt.Schema
 		break
 	}
@@ -700,7 +703,7 @@ func extractQueryParamsUnion(group string, ops []struct {
 					qp.IsList = cls.isList
 					qp.IsInt = cls.isInt
 					qp.IsFloat = cls.isFloat
-					qp.SchemaRef = refToSchemaKey(p.Schema.Ref)
+					qp.SchemaRef = ir.RootKey(refToSchemaKey(p.Schema.Ref))
 					// Promote int -> *int and float64 -> *float64 for params
 					// whose 0 is a meaningful wire value, so it survives the
 					// != 0 emission guard.

@@ -446,10 +446,10 @@ func TestQualifyType(t *testing.T) {
 
 	reg := ir.NewTypeRegistry(ir.DefaultCorePkgName, ir.DefaultCoreImportPath)
 	_, _ = reg.Register(&ir.Type{
-		Name: "ShardStatistics", SchemaRef: "_common___ShardStatistics", Scope: ir.ScopeShared,
+		Name: "ShardStatistics", SchemaRef: ir.RootKey("_common___ShardStatistics"), Scope: ir.ScopeShared,
 	})
 	_, _ = reg.Register(&ir.Type{
-		Name: "CatCountRecord", SchemaRef: "cat.count___Record", Scope: ir.ScopeLocal,
+		Name: "CatCountRecord", SchemaRef: ir.RootKey("cat.count___Record"), Scope: ir.ScopeLocal,
 	})
 
 	core := ir.DefaultCorePkgName

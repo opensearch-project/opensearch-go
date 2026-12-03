@@ -21,7 +21,7 @@ func TestTypeRegistryRegisterAndLookup(t *testing.T) {
 
 	typ := &ir.Type{
 		Name:      "ClusterHealthResp",
-		SchemaRef: "cluster.health___HealthResponseBody",
+		SchemaRef: ir.RootKey("cluster.health___HealthResponseBody"),
 		Kind:      ir.TypeStruct,
 		Scope:     ir.ScopeResponse,
 	}
@@ -41,7 +41,7 @@ func TestTypeRegistryRegisterAndLookup(t *testing.T) {
 	}
 
 	// Lookup by ref.
-	found, ok := reg.Lookup("cluster.health___HealthResponseBody")
+	found, ok := reg.Lookup(ir.RootKey("cluster.health___HealthResponseBody"))
 	if !ok || found != typ {
 		t.Fatal("Lookup by ref failed")
 	}
@@ -53,7 +53,7 @@ func TestTypeRegistryRegisterAndLookup(t *testing.T) {
 	}
 
 	// Unknown ref.
-	_, ok = reg.Lookup("nonexistent")
+	_, ok = reg.Lookup(ir.RootKey("nonexistent"))
 	if ok {
 		t.Fatal("Lookup of unknown ref should return false")
 	}
@@ -64,9 +64,9 @@ func TestTypeRegistryShared(t *testing.T) {
 
 	reg := ir.NewTypeRegistry(ir.DefaultCorePkgName, ir.DefaultCoreImportPath)
 
-	shared := &ir.Type{Name: "ShardStatistics", SchemaRef: "_common___ShardStatistics", Scope: ir.ScopeShared}
-	local := &ir.Type{Name: "IndexHealthStats", SchemaRef: "cluster.health___IndexHealthStats", Scope: ir.ScopeLocal}
-	resp := &ir.Type{Name: "ClusterHealthResp", SchemaRef: "cluster.health___HealthResponseBody", Scope: ir.ScopeResponse}
+	shared := &ir.Type{Name: "ShardStatistics", SchemaRef: ir.RootKey("_common___ShardStatistics"), Scope: ir.ScopeShared}
+	local := &ir.Type{Name: "IndexHealthStats", SchemaRef: ir.RootKey("cluster.health___IndexHealthStats"), Scope: ir.ScopeLocal}
+	resp := &ir.Type{Name: "ClusterHealthResp", SchemaRef: ir.RootKey("cluster.health___HealthResponseBody"), Scope: ir.ScopeResponse}
 
 	reg.Register(shared)
 	reg.Register(local)
@@ -88,14 +88,14 @@ func TestTypeRegistryPromoteSharedDeps(t *testing.T) {
 
 	parent := &ir.Type{
 		Name:      "SharedParent",
-		SchemaRef: "shared___Parent",
+		SchemaRef: ir.RootKey("shared___Parent"),
 		Scope:     ir.ScopeShared,
 		Package:   ir.DefaultCorePkgName,
 		Fields:    []ir.Field{{GoName: "Child", GoType: "LocalChild"}},
 	}
 	child := &ir.Type{
 		Name:      "LocalChild",
-		SchemaRef: "op___LocalChild",
+		SchemaRef: ir.RootKey("op___LocalChild"),
 		Scope:     ir.ScopeLocal,
 	}
 
@@ -187,24 +187,24 @@ func TestRegistryAccessors(t *testing.T) {
 	reg := ir.NewTypeRegistry(ir.DefaultCorePkgName, ir.DefaultCoreImportPath)
 
 	shared := &ir.Type{
-		Name: "ShardStatistics", SchemaRef: "_common___ShardStatistics",
+		Name: "ShardStatistics", SchemaRef: ir.RootKey("_common___ShardStatistics"),
 		Kind: ir.TypeStruct, Scope: ir.ScopeShared, ImportPath: ir.DefaultCoreImportPath,
 	}
 	union := &ir.Type{
-		Name: "StringOrStringArray", SchemaRef: "_common___StringOrStringArray",
+		Name: "StringOrStringArray", SchemaRef: ir.RootKey("_common___StringOrStringArray"),
 		Kind: ir.TypeUnion, Scope: ir.ScopeShared, ImportPath: ir.DefaultCoreImportPath,
 	}
 	ambiguous := &ir.Type{
-		Name: "CommonAggregationsAggregate", SchemaRef: "_common.aggregations___Aggregate",
+		Name: "CommonAggregationsAggregate", SchemaRef: ir.RootKey("_common.aggregations___Aggregate"),
 		Kind: ir.TypeAmbiguousWire, Scope: ir.ScopeShared, ImportPath: ir.DefaultCoreImportPath,
 	}
 	localCat := &ir.Type{
-		Name: "CatCountRecord", SchemaRef: "cat.count___Record",
+		Name: "CatCountRecord", SchemaRef: ir.RootKey("cat.count___Record"),
 		Kind: ir.TypeStruct, Scope: ir.ScopeLocal, OwnerGroup: "cat.count",
 		ImportPath: "example.com/plugins/cat",
 	}
 	localSearch := &ir.Type{
-		Name: "SearchProfile", SchemaRef: "_core.search___Profile",
+		Name: "SearchProfile", SchemaRef: ir.RootKey("_core.search___Profile"),
 		Kind: ir.TypeStruct, Scope: ir.ScopeLocal, OwnerGroup: "search",
 	}
 

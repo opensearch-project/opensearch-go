@@ -88,7 +88,7 @@ func collectMissingDescriptions(spec *ir.Spec) []missingDesc {
 		seen.add(t.Name)
 
 		if strings.TrimSpace(desc) == "" {
-			out = append(out, missingDesc{Kind: missingDescType, TypeName: t.Name, SchemaRef: t.SchemaRef})
+			out = append(out, missingDesc{Kind: missingDescType, TypeName: t.Name, SchemaRef: t.SchemaRef.String()})
 		}
 
 		for _, f := range t.Fields {
@@ -105,7 +105,7 @@ func collectMissingDescriptions(spec *ir.Spec) []missingDesc {
 				TypeName:  t.Name,
 				Ident:     f.GoName,
 				Wire:      f.JSONName,
-				SchemaRef: t.SchemaRef,
+				SchemaRef: t.SchemaRef.String(),
 			})
 		}
 
@@ -123,7 +123,7 @@ func collectMissingDescriptions(spec *ir.Spec) []missingDesc {
 					TypeName:  t.Name,
 					Ident:     m.ConstName,
 					Wire:      m.Value,
-					SchemaRef: t.SchemaRef,
+					SchemaRef: t.SchemaRef.String(),
 				})
 			}
 		}

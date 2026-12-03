@@ -14,6 +14,8 @@ import (
 	"slices"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 // stringEnumDenyList lists schema keys that enumParser must not type, keeping
@@ -93,13 +95,13 @@ type enumParser struct {
 
 // constOneOf parses the strict enumShapeConst shape and reports enumShapeNone
 // for any other, so callers fall back to a plain string.
-func (p enumParser) constOneOf(typeName, schemaKey string, schema *openapi3.Schema) ([]constEnumValue, enumShape) {
+func (p enumParser) constOneOf(typeName string, schemaKey ir.SchemaKey, schema *openapi3.Schema) ([]constEnumValue, enumShape) {
 	return p.parse(typeName, schemaKey, schema, false)
 }
 
 // paramEnum parses any shape a query parameter accepts and reports which one
 // matched, enumShapeNone when none did.
-func (p enumParser) paramEnum(typeName, schemaKey string, schema *openapi3.Schema) ([]constEnumValue, enumShape) {
+func (p enumParser) paramEnum(typeName string, schemaKey ir.SchemaKey, schema *openapi3.Schema) ([]constEnumValue, enumShape) {
 	if values, shape := p.parse(typeName, schemaKey, schema, true); shape != enumShapeNone {
 		return values, shape
 	}
@@ -112,7 +114,7 @@ func (p enumParser) paramEnum(typeName, schemaKey string, schema *openapi3.Schem
 // an integer beside a numeric string pattern, a const branch whose oneOf holds
 // consts and null. Keywords go through parse, so version filtering, identifier
 // checks and dedup match the other shapes.
-func (p enumParser) intOrConst(typeName, schemaKey string, schema *openapi3.Schema) ([]constEnumValue, enumShape) {
+func (p enumParser) intOrConst(typeName string, schemaKey ir.SchemaKey, schema *openapi3.Schema) ([]constEnumValue, enumShape) {
 	if schema == nil {
 		return nil, enumShapeNone
 	}
@@ -159,8 +161,8 @@ func oneOfBranchOfType(s *openapi3.Schema, typ string) *openapi3.Schema {
 // parse recognizes enumShapeConst, and enumShapeParam too when allowParam is
 // set, and reports the shape the schema fits: enumShapeParam only when it uses
 // a spelling enumShapeConst does not accept.
-func (p enumParser) parse(typeName, schemaKey string, schema *openapi3.Schema, allowParam bool) ([]constEnumValue, enumShape) {
-	if schema == nil || p.deny.has(schemaKey) {
+func (p enumParser) parse(typeName string, schemaKey ir.SchemaKey, schema *openapi3.Schema, allowParam bool) ([]constEnumValue, enumShape) {
+	if schema == nil || p.deny.has(schemaKey.String()) {
 		return nil, enumShapeNone
 	}
 	shape := enumShapeConst

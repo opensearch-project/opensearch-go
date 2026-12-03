@@ -11,9 +11,9 @@ import "sort"
 // TypeRegistry tracks generated types, deduplicates by schema ref, and
 // provides stable iteration order.
 type TypeRegistry struct {
-	byRef  map[string]*Type
+	byRef  map[SchemaKey]*Type
 	byName map[string]*Type
-	order  []string
+	order  []SchemaKey
 
 	CorePkg    string
 	CoreImport string
@@ -22,7 +22,7 @@ type TypeRegistry struct {
 // NewTypeRegistry creates an empty registry.
 func NewTypeRegistry(corePkg, coreImport string) *TypeRegistry {
 	return &TypeRegistry{
-		byRef:      make(map[string]*Type),
+		byRef:      make(map[SchemaKey]*Type),
 		byName:     make(map[string]*Type),
 		CorePkg:    corePkg,
 		CoreImport: coreImport,
@@ -46,7 +46,7 @@ func (r *TypeRegistry) Register(t *Type) (*Type, bool) {
 }
 
 // Lookup returns a previously registered type by its schema ref.
-func (r *TypeRegistry) Lookup(ref string) (*Type, bool) {
+func (r *TypeRegistry) Lookup(ref SchemaKey) (*Type, bool) {
 	t, ok := r.byRef[ref]
 	return t, ok
 }

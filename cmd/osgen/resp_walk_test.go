@@ -13,6 +13,8 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/require"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 func TestWalkerPrimitiveTypes(t *testing.T) {
@@ -54,9 +56,9 @@ func TestWalkerPrimitiveTypes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 			ref := &openapi3.SchemaRef{Value: tt.schema}
-			got := w.walkSchema(ref, "test___Field", "test", false)
+			got := w.walkSchema(ref, ir.RootKey("test___Field"), "test", false)
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -106,7 +108,7 @@ func TestWalkerStringEnum(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 			schema := openapi3.NewStringSchema()
 			schema.Enum = tt.enum
@@ -115,7 +117,7 @@ func TestWalkerStringEnum(t *testing.T) {
 			}
 
 			walk := func() string {
-				return w.walkSchema(&openapi3.SchemaRef{Value: schema}, "security._common___Ok", "security", true)
+				return w.walkSchema(&openapi3.SchemaRef{Value: schema}, ir.RootKey("security._common___Ok"), "security", true)
 			}
 			if tt.wantPanic {
 				require.Panics(t, func() { _ = walk() })
@@ -125,7 +127,7 @@ func TestWalkerStringEnum(t *testing.T) {
 			got := walk()
 			require.Equal(t, tt.want, got)
 
-			reg2, ok := reg.lookup("_common___" + tt.marker)
+			reg2, ok := reg.lookup(ir.RootKey("_common___" + tt.marker))
 			if !tt.wantEnum {
 				require.False(t, ok, "no enum type should be registered")
 				return
@@ -178,7 +180,7 @@ func TestWalkerStringEnumShared(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 			schemaFor := func(values []any) *openapi3.SchemaRef {
 				s := openapi3.NewStringSchema()
@@ -189,7 +191,7 @@ func TestWalkerStringEnumShared(t *testing.T) {
 
 			for i, wk := range tt.walks {
 				last := i == len(tt.walks)-1
-				do := func() string { return w.walkSchema(schemaFor(wk.values), wk.key, "security", true) }
+				do := func() string { return w.walkSchema(schemaFor(wk.values), ir.RootKey(wk.key), "security", true) }
 				if last && tt.wantPanic {
 					require.Panics(t, func() { _ = do() })
 					return
@@ -209,7 +211,7 @@ func TestWalkerStringEnumViaRef(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	enumSchema := openapi3.NewStringSchema()
 	enumSchema.Enum = []any{"OK", "NOT_FOUND"}
@@ -219,10 +221,10 @@ func TestWalkerStringEnumViaRef(t *testing.T) {
 		Ref:   "#/components/schemas/_common___RestStatus",
 		Value: enumSchema,
 	}
-	got := w.walkSchema(ref, "security___Status", "security", false)
+	got := w.walkSchema(ref, ir.RootKey("security___Status"), "security", false)
 	require.Equal(t, "RestStatus", got)
 
-	registered, ok := reg.lookup("_common___RestStatus")
+	registered, ok := reg.lookup(ir.RootKey("_common___RestStatus"))
 	require.True(t, ok, "enum type should be registered even when reached via $ref")
 	require.True(t, registered.IsEnum)
 	require.Equal(t, []string{"OK", "NOT_FOUND"}, registered.EnumValues)
@@ -259,10 +261,10 @@ func TestWalkerOpaqueString(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
-			require.Equal(t, tt.want, w.walkSchema(tt.schema, "test___Field", "test", false))
-			registered, ok := reg.lookup("_common___PITID")
+			require.Equal(t, tt.want, w.walkSchema(tt.schema, ir.RootKey("test___Field"), "test", false))
+			registered, ok := reg.lookup(ir.RootKey("_common___PITID"))
 			if tt.want == "string" {
 				require.False(t, ok)
 				return
@@ -279,13 +281,13 @@ func TestWalkerArrayType(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := openapi3.NewArraySchema()
 	schema.Items = &openapi3.SchemaRef{Value: openapi3.NewStringSchema()}
 
 	ref := &openapi3.SchemaRef{Value: schema}
-	got := w.walkSchema(ref, "test___List", "test", false)
+	got := w.walkSchema(ref, ir.RootKey("test___List"), "test", false)
 	require.Equal(t, "[]string", got)
 }
 
@@ -293,7 +295,7 @@ func TestWalkerMapType(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := openapi3.NewObjectSchema()
 	schema.AdditionalProperties = openapi3.AdditionalProperties{
@@ -301,7 +303,7 @@ func TestWalkerMapType(t *testing.T) {
 	}
 
 	ref := &openapi3.SchemaRef{Value: schema}
-	got := w.walkSchema(ref, "test___Map", "test", false)
+	got := w.walkSchema(ref, ir.RootKey("test___Map"), "test", false)
 	require.Equal(t, "map[string]string", got)
 }
 
@@ -309,7 +311,7 @@ func TestWalkerObjectWithProperties(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := openapi3.NewObjectSchema()
 	schema.Properties = openapi3.Schemas{
@@ -321,7 +323,7 @@ func TestWalkerObjectWithProperties(t *testing.T) {
 	schema.Required = []string{"cluster_name", "status"}
 
 	ref := &openapi3.SchemaRef{Value: schema}
-	got := w.walkSchema(ref, "cluster.health___HealthResponseBody", "cluster.health", true)
+	got := w.walkSchema(ref, ir.RootKey("cluster.health___HealthResponseBody"), "cluster.health", true)
 	require.Equal(t, "ClusterHealthResp", got)
 
 	registered, ok := reg.lookupByName("ClusterHealthResp")
@@ -351,13 +353,13 @@ func TestWalkerScalarAliasInlined(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	ref := &openapi3.SchemaRef{
 		Ref:   "#/components/schemas/_common___Name",
 		Value: openapi3.NewStringSchema(),
 	}
-	got := w.walkSchema(ref, "_common___Name", "test", false)
+	got := w.walkSchema(ref, ir.RootKey("_common___Name"), "test", false)
 	require.Equal(t, "string", got)
 
 	// Should NOT be registered as a named type.
@@ -369,7 +371,7 @@ func TestWalkerNamedRef(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := openapi3.NewObjectSchema()
 	schema.Properties = openapi3.Schemas{
@@ -383,7 +385,7 @@ func TestWalkerNamedRef(t *testing.T) {
 		Ref:   "#/components/schemas/_common___ShardStatistics",
 		Value: schema,
 	}
-	got := w.walkSchema(ref, "_common___ShardStatistics", "test", false)
+	got := w.walkSchema(ref, ir.RootKey("_common___ShardStatistics"), "test", false)
 	require.Equal(t, "ShardStatistics", got)
 
 	registered, ok := reg.lookupByName("ShardStatistics")
@@ -396,7 +398,7 @@ func TestWalkerDedup(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := openapi3.NewObjectSchema()
 	schema.Properties = openapi3.Schemas{
@@ -409,8 +411,8 @@ func TestWalkerDedup(t *testing.T) {
 		Ref:   "#/components/schemas/_common___ShardStatistics",
 		Value: schema,
 	}
-	got1 := w.walkSchema(ref, "_common___ShardStatistics", "test", false)
-	got2 := w.walkSchema(ref, "_common___ShardStatistics", "test", false)
+	got1 := w.walkSchema(ref, ir.RootKey("_common___ShardStatistics"), "test", false)
+	got2 := w.walkSchema(ref, ir.RootKey("_common___ShardStatistics"), "test", false)
 	require.Equal(t, "ShardStatistics", got1)
 	require.Equal(t, "ShardStatistics", got2)
 	require.Len(t, reg.all(), 1)
@@ -420,7 +422,7 @@ func TestWalkerAllOf(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	base := openapi3.NewObjectSchema()
 	base.Properties = openapi3.Schemas{
@@ -441,7 +443,7 @@ func TestWalkerAllOf(t *testing.T) {
 	}
 
 	ref := &openapi3.SchemaRef{Value: combined}
-	got := w.walkSchema(ref, "indices.create___CreateResponseBody", "indices.create", true)
+	got := w.walkSchema(ref, ir.RootKey("indices.create___CreateResponseBody"), "indices.create", true)
 	require.Equal(t, "IndicesCreateResp", got)
 
 	registered, ok := reg.lookupByName("IndicesCreateResp")
@@ -526,31 +528,31 @@ func TestWalkerAllOfOneOfMember(t *testing.T) {
 	tests := []struct {
 		name string
 		// build returns the schema to walk and the key to walk it under.
-		build func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, string)
+		build func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, ir.SchemaKey)
 		want  string
 	}{
 		{
 			name: "named schema",
-			build: func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, string) {
+			build: func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, ir.SchemaKey) {
 				container := &openapi3.Schema{AllOf: openapi3.SchemaRefs{
 					{Ref: schemasRef + aggKey, Value: spec.Components.Schemas[aggKey].Value},
 					{Value: union},
 				}}
 				spec.Components.Schemas[contKey] = &openapi3.SchemaRef{Value: container}
-				return &openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, contKey
+				return &openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, ir.RootKey(contKey)
 			},
 			want: "CommonAggregationsAggregationContainer",
 		},
 		{
 			name: "anyOf member",
-			build: func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, string) {
+			build: func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, ir.SchemaKey) {
 				union.AnyOf, union.OneOf = union.OneOf, nil
 				container := &openapi3.Schema{AllOf: openapi3.SchemaRefs{
 					{Ref: schemasRef + aggKey, Value: spec.Components.Schemas[aggKey].Value},
 					{Value: union},
 				}}
 				spec.Components.Schemas[contKey] = &openapi3.SchemaRef{Value: container}
-				return &openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, contKey
+				return &openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, ir.RootKey(contKey)
 			},
 			want: "CommonAggregationsAggregationContainer",
 		},
@@ -558,14 +560,14 @@ func TestWalkerAllOfOneOfMember(t *testing.T) {
 			// An inline property member keeps this a struct merge rather than a
 			// narrowed union (see narrowedUnionMember), so it reaches resolveAllOf.
 			name: "inline schema",
-			build: func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, string) {
+			build: func(spec *openapi3.T, union *openapi3.Schema) (*openapi3.SchemaRef, ir.SchemaKey) {
 				extra := openapi3.NewObjectSchema()
 				extra.Properties = openapi3.Schemas{"name": {Value: openapi3.NewStringSchema()}}
 				return &openapi3.SchemaRef{Value: &openapi3.Schema{AllOf: openapi3.SchemaRefs{
 					{Ref: schemasRef + aggKey, Value: spec.Components.Schemas[aggKey].Value},
 					{Value: extra},
 					{Value: union},
-				}}}, "search___Body.aggs"
+				}}}, ir.RootKey("search___Body").Property("aggs")
 			},
 			want: "SearchBodyAggs",
 		},
@@ -578,7 +580,7 @@ func TestWalkerAllOfOneOfMember(t *testing.T) {
 			ref, key := tt.build(spec, union)
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: spec, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: spec, inFlight: make(set[ir.SchemaKey])}
 			got := w.walkSchema(ref, key, "search", false)
 			require.Equal(t, tt.want, got)
 
@@ -661,8 +663,8 @@ func TestWalkerAllOfNarrowedUnionNamed(t *testing.T) {
 	}}}
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: spec, inFlight: make(map[string]struct{})}
-	got := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, contKey, "search", false)
+	w := &walker{registry: reg, spec: spec, inFlight: make(set[ir.SchemaKey])}
+	got := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, ir.RootKey(contKey), "search", false)
 	require.Equal(t, "CommonAggregationsBucketsQueryContainer", got)
 
 	registered, ok := reg.lookupByName(got)
@@ -705,11 +707,11 @@ func TestWalkerAllOfMergeTypeConflict(t *testing.T) {
 		contKey: {Value: container},
 	}}}
 
-	w := &walker{registry: newTypeRegistry(opensearchAPIPkgName), spec: spec, inFlight: make(map[string]struct{})}
+	w := &walker{registry: newTypeRegistry(opensearchAPIPkgName), spec: spec, inFlight: make(set[ir.SchemaKey])}
 	require.PanicsWithValue(t,
 		`appendMergedField: _common.aggregations___AggregationContainer: allOf members declare "value" as both "*int" and "*string"`,
 		func() {
-			w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, contKey, "search", false)
+			w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, ir.RootKey(contKey), "search", false)
 		})
 }
 
@@ -761,8 +763,8 @@ func TestWalkerAllOfOneOfMemberRecursiveBranch(t *testing.T) {
 	}}}
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: spec, inFlight: make(map[string]struct{})}
-	got := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, contKey, "search", false)
+	w := &walker{registry: reg, spec: spec, inFlight: make(set[ir.SchemaKey])}
+	got := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, ir.RootKey(contKey), "search", false)
 	require.Equal(t, "CommonAggregationsAggregationContainer", got)
 
 	registered, ok := reg.lookupByName(got)
@@ -824,9 +826,9 @@ func TestWalkerAllOfOneOfMemberRefBranchTypes(t *testing.T) {
 		return ""
 	}
 
-	w := &walker{registry: newTypeRegistry(opensearchAPIPkgName), spec: spec, inFlight: make(map[string]struct{})}
-	direct := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + rangeKey, Value: rangeAgg}, rangeKey, "search", false)
-	merged := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, contKey, "search", false)
+	w := &walker{registry: newTypeRegistry(opensearchAPIPkgName), spec: spec, inFlight: make(set[ir.SchemaKey])}
+	direct := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + rangeKey, Value: rangeAgg}, ir.RootKey(rangeKey), "search", false)
+	merged := w.walkSchema(&openapi3.SchemaRef{Ref: schemasRef + contKey, Value: container}, ir.RootKey(contKey), "search", false)
 
 	want := fieldType(w, direct, "bounds")
 	require.Equal(t, want, fieldType(w, merged, "bounds"))
@@ -873,12 +875,12 @@ func TestAppendMergedField(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			seen := make(map[string]string)
-			fields := appendMergedField(nil, seen, first, "k")
+			fields := appendMergedField(nil, seen, first, ir.RootKey("k"))
 			if tt.wantPanic != "" {
-				require.PanicsWithValue(t, tt.wantPanic, func() { appendMergedField(fields, seen, tt.next, "k") })
+				require.PanicsWithValue(t, tt.wantPanic, func() { appendMergedField(fields, seen, tt.next, ir.RootKey("k")) })
 				return
 			}
-			require.Equal(t, tt.want, appendMergedField(fields, seen, tt.next, "k"))
+			require.Equal(t, tt.want, appendMergedField(fields, seen, tt.next, ir.RootKey("k")))
 		})
 	}
 }
@@ -887,7 +889,7 @@ func TestWalkerOneOfUnion(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := &openapi3.Schema{
 		OneOf: openapi3.SchemaRefs{
@@ -897,10 +899,10 @@ func TestWalkerOneOfUnion(t *testing.T) {
 	}
 
 	ref := &openapi3.SchemaRef{Value: schema}
-	got := w.walkSchema(ref, "test___Union", "test", false)
+	got := w.walkSchema(ref, ir.RootKey("test___Union"), "test", false)
 	require.Equal(t, "TestUnion", got)
 
-	registered, ok := reg.lookup("test___Union")
+	registered, ok := reg.lookup(ir.RootKey("test___Union"))
 	require.True(t, ok)
 	require.True(t, registered.IsUnion)
 	require.Len(t, registered.Branches, 2)
@@ -947,7 +949,7 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 		// wantParentName is the parent struct's resolved Go name.
 		wantParentName string
 		// wantUnionKey is the registry key the union must register under.
-		wantUnionKey string
+		wantUnionKey ir.SchemaKey
 		// wantFieldType is the parent field's Go type expression.
 		wantFieldType string
 	}{
@@ -961,7 +963,7 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			field:          "result",
 			matchForm:      "none",
 			wantParentName: "TasksTaskListRespBase",
-			wantUnionKey:   infosKey,
+			wantUnionKey:   ir.RootKey(infosKey),
 			wantFieldType:  "*TasksTaskInfos",
 		},
 		{
@@ -975,7 +977,7 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			preRegisterName: "TasksTaskInfos",
 			matchForm:       "none",
 			wantParentName:  "TasksTaskListRespBase",
-			wantUnionKey:    "tasks._common___TaskListResponseBase.result",
+			wantUnionKey:    ir.RootKey("tasks._common___TaskListResponseBase").Property("result"),
 			wantFieldType:   "*TasksTaskListRespBaseResult",
 		},
 		{
@@ -990,7 +992,7 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			preRegisterName: "TasksTaskInfos",
 			matchForm:       "false",
 			wantParentName:  "TasksTaskListRespBase",
-			wantUnionKey:    infosKey,
+			wantUnionKey:    ir.RootKey(infosKey),
 			wantFieldType:   "*TasksTaskInfos",
 		},
 		{
@@ -1003,7 +1005,7 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			preRegisterName: "TasksTaskInfos",
 			matchForm:       "true",
 			wantParentName:  "TasksResp",
-			wantUnionKey:    infosKey,
+			wantUnionKey:    ir.RootKey(infosKey),
 			wantFieldType:   "*TasksTaskInfos",
 		},
 	}
@@ -1015,9 +1017,9 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 			// Verify the precondition so each case is a real regression test
 			// rather than a tautology: confirm which name form (if any) the
 			// parent-scoped union name actually collides with.
-			unionName := schemaTypeName(tt.parentKey+"."+tt.field, false)
-			matchFalse := unionName == schemaTypeName(tt.parentKey, false)
-			matchTrue := unionName == schemaTypeName(tt.parentKey, true)
+			unionName := schemaTypeName(ir.RootKey(tt.parentKey).Property(tt.field), false)
+			matchFalse := unionName == schemaTypeName(ir.RootKey(tt.parentKey), false)
+			matchTrue := unionName == schemaTypeName(ir.RootKey(tt.parentKey), true)
 			switch tt.matchForm {
 			case "false":
 				require.True(t, matchFalse, "expected collision on non-resp form")
@@ -1057,16 +1059,16 @@ func TestWalkerRefUnionNameCollision(t *testing.T) {
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
 			if tt.preRegisterName != "" {
-				_, ok := reg.register(&goType{Name: tt.preRegisterName, SchemaRef: "unrelated___Squatter"})
+				_, ok := reg.register(&goType{Name: tt.preRegisterName, SchemaRef: ir.RootKey("unrelated___Squatter")})
 				require.True(t, ok, "pre-registration must succeed")
 			}
-			w := &walker{registry: reg, spec: spec, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: spec, inFlight: make(set[ir.SchemaKey])}
 
-			parentName := w.walkSchema(spec.Components.Schemas[tt.parentKey], tt.parentKey, group, true)
+			parentName := w.walkSchema(spec.Components.Schemas[tt.parentKey], ir.RootKey(tt.parentKey), group, true)
 
 			// The parent struct survives as a typed struct in every case.
 			require.Equal(t, tt.wantParentName, parentName)
-			parentType, ok := reg.lookup(tt.parentKey)
+			parentType, ok := reg.lookup(ir.RootKey(tt.parentKey))
 			require.True(t, ok, "parent struct must be registered, not silently dropped")
 			require.False(t, parentType.IsUnion)
 			require.Len(t, parentType.Fields, 1)
@@ -1094,7 +1096,7 @@ func TestWalkerCollectionNotPointer(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := openapi3.NewObjectSchema()
 	schema.Properties = openapi3.Schemas{
@@ -1112,7 +1114,7 @@ func TestWalkerCollectionNotPointer(t *testing.T) {
 	// Not required - but collections shouldn't become pointers.
 
 	ref := &openapi3.SchemaRef{Value: schema}
-	w.walkSchema(ref, "test___Container", "test", false)
+	w.walkSchema(ref, ir.RootKey("test___Container"), "test", false)
 
 	registered, ok := reg.lookupByName("TestContainer")
 	require.True(t, ok)
@@ -1181,7 +1183,7 @@ func TestWalkerRawMessageOmitEmpty(t *testing.T) {
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 			schema := openapi3.NewObjectSchema()
 			schema.Properties = openapi3.Schemas{"field": {Value: tt.schema}}
@@ -1189,7 +1191,7 @@ func TestWalkerRawMessageOmitEmpty(t *testing.T) {
 				schema.Required = []string{"field"}
 			}
 
-			w.walkSchema(&openapi3.SchemaRef{Value: schema}, "test___RawHolder", "test", false)
+			w.walkSchema(&openapi3.SchemaRef{Value: schema}, ir.RootKey("test___RawHolder"), "test", false)
 
 			registered, ok := reg.lookupByName("TestRawHolder")
 			require.True(t, ok)
@@ -1307,7 +1309,7 @@ func TestWalkerNullableScalarOmitEmpty(t *testing.T) {
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 			schema := openapi3.NewObjectSchema()
 			schema.Properties = openapi3.Schemas{"field": {Value: tt.schema}}
@@ -1315,7 +1317,7 @@ func TestWalkerNullableScalarOmitEmpty(t *testing.T) {
 				schema.Required = []string{"field"}
 			}
 
-			w.walkSchema(&openapi3.SchemaRef{Value: schema}, "test___NullableHolder", "test", false)
+			w.walkSchema(&openapi3.SchemaRef{Value: schema}, ir.RootKey("test___NullableHolder"), "test", false)
 
 			registered, ok := reg.lookupByName("TestNullableHolder")
 			require.True(t, ok)
@@ -1333,7 +1335,7 @@ func TestWalkerCycleDetection(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	// Simulate a self-referential schema (ErrorCause contains itself).
 	schema := openapi3.NewObjectSchema()
@@ -1351,7 +1353,7 @@ func TestWalkerCycleDetection(t *testing.T) {
 		Ref:   "#/components/schemas/_common___ErrorCause",
 		Value: schema,
 	}
-	got := w.walkSchema(ref, "_common___ErrorCause", "test", false)
+	got := w.walkSchema(ref, ir.RootKey("_common___ErrorCause"), "test", false)
 	require.Equal(t, "ErrorCause", got)
 
 	registered, ok := reg.lookupByName("ErrorCause")
@@ -1372,7 +1374,7 @@ func TestWalkerUnderscoreCollisionDisambiguation(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	// baseGoName strips leading underscores, so all three properties want the
 	// Go name "Score". The non-underscore field keeps it; the underscore-
@@ -1385,7 +1387,7 @@ func TestWalkerUnderscoreCollisionDisambiguation(t *testing.T) {
 	}
 
 	ref := &openapi3.SchemaRef{Value: schema}
-	got := w.walkSchema(ref, "test___ScoreCollision", "test", false)
+	got := w.walkSchema(ref, ir.RootKey("test___ScoreCollision"), "test", false)
 	require.Equal(t, "TestScoreCollision", got)
 
 	registered, ok := reg.lookupByName("TestScoreCollision")
@@ -1424,7 +1426,7 @@ func TestIsSharedSchema(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, isSharedSchema(tt.key))
+			require.Equal(t, tt.want, isSharedSchema(ir.RootKey(tt.key)))
 		})
 	}
 }
@@ -1590,13 +1592,13 @@ func TestWalkerExtraKeys(t *testing.T) {
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[string])}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 			schemaKey := tt.schemaKey
 			if schemaKey == "" {
 				schemaKey = "_common.query_dsl___TermsQuery"
 			}
-			name := w.walkSchema(&openapi3.SchemaRef{Value: tt.schema()}, schemaKey, "test", false)
+			name := w.walkSchema(&openapi3.SchemaRef{Value: tt.schema()}, ir.RootKey(schemaKey), "test", false)
 			registered, ok := reg.lookupByName(name)
 			require.True(t, ok)
 
@@ -1665,9 +1667,9 @@ func TestWalkerExtraKeysAggregate(t *testing.T) {
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[string])}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
-			name := w.walkSchema(&openapi3.SchemaRef{Value: tt.schema()}, "test___Bucket", "test", false)
+			name := w.walkSchema(&openapi3.SchemaRef{Value: tt.schema()}, ir.RootKey("test___Bucket"), "test", false)
 			registered, ok := reg.lookupByName(name)
 			require.True(t, ok)
 
@@ -1682,4 +1684,88 @@ func TestWalkerExtraKeysAggregate(t *testing.T) {
 			require.Equal(t, []string{"doc_count"}, registered.ExtraKeys.Known)
 		})
 	}
+}
+
+// TestWalkerKeepsPathsThatJoinAlikeDistinct: two schemas reached by different
+// paths are different schemas, even where their paths join to the same string.
+// When joined strings identified schemas, the second path was handed the first
+// path's type as if it were the same schema, with no warning, so a field took a
+// type that described another field. With keys that keep each path apart, each
+// path registers its own type, and the two derive one Go name, so the clash is
+// recorded as a name collision that generation reports.
+func TestWalkerKeepsPathsThatJoinAlikeDistinct(t *testing.T) {
+	t.Parallel()
+
+	object := func(prop string) *openapi3.SchemaRef {
+		s := openapi3.NewObjectSchema()
+		s.Properties = openapi3.Schemas{prop: {Value: openapi3.NewStringSchema()}}
+		return &openapi3.SchemaRef{Value: s}
+	}
+	array := func(items *openapi3.SchemaRef) *openapi3.SchemaRef {
+		return &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{openapi3.TypeArray}, Items: items}}
+	}
+
+	tests := []struct {
+		name string
+		// first and second are the parent's two properties, walked in this order.
+		firstName, secondName string
+		first, second         *openapi3.SchemaRef
+		// firstKey and secondKey are the keys each nested object registers under.
+		firstKey, secondKey ir.SchemaKey
+	}{
+		{
+			name:      "the index of a property routing and a property named routing.index",
+			firstName: "routing", first: &openapi3.SchemaRef{Value: &openapi3.Schema{
+				Type:       &openapi3.Types{openapi3.TypeObject},
+				Properties: openapi3.Schemas{"index": object("a")},
+			}},
+			secondName: "routing.index", second: object("b"),
+			firstKey:  ir.RootKey("_common___Parent").Property("routing").Property("index"),
+			secondKey: ir.RootKey("_common___Parent").Property("routing.index"),
+		},
+		{
+			name:      "the items of a property foo and a property named fooItem",
+			firstName: "foo", first: array(object("a")),
+			secondName: "fooItem", second: object("b"),
+			firstKey:  ir.RootKey("_common___Parent").Property("foo").Item(),
+			secondKey: ir.RootKey("_common___Parent").Property("fooItem"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tt.firstKey.String(), tt.secondKey.String(), "the case must join alike to test anything")
+			require.NotEqual(t, tt.firstKey, tt.secondKey)
+
+			parent := openapi3.NewObjectSchema()
+			parent.Properties = openapi3.Schemas{tt.firstName: tt.first, tt.secondName: tt.second}
+			// walkProperties visits properties in sorted order, so name them to
+			// match the order this case describes.
+			require.Less(t, tt.firstName, tt.secondName, "the first property must sort first")
+
+			reg := newTypeRegistry(opensearchAPIPkgName)
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
+			w.walkSchema(&openapi3.SchemaRef{Value: parent}, ir.RootKey("_common___Parent"), "test", false)
+
+			firstType, ok := reg.lookup(tt.firstKey)
+			require.True(t, ok, "the first path must register its own type")
+			require.Equal(t, []string{"a"}, jsonNames(firstType.Fields))
+
+			_, ok = reg.lookup(tt.secondKey)
+			require.False(t, ok, "the second path must not be handed the first path's type")
+			require.Len(t, reg.collisions, 1, "the clash of derived names must be recorded")
+			require.Equal(t, nameCollision{Name: firstType.Name, KeptRef: tt.firstKey, DroppedRef: tt.secondKey}, reg.collisions[0])
+		})
+	}
+}
+
+// jsonNames returns the JSON names of fields, in order.
+func jsonNames(fields []goField) []string {
+	names := make([]string, 0, len(fields))
+	for _, f := range fields {
+		names = append(names, f.JSONName)
+	}
+	return names
 }

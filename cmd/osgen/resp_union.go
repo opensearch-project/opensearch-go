@@ -22,7 +22,7 @@ import (
 // union goType in the registry, and returns the Go type name. Returns
 // "json.RawMessage" only if the schema cannot be meaningfully resolved (e.g.,
 // single null branch, no valid branches).
-func (w *walker) resolveUnionType(schema *openapi3.Schema, schemaKey, group string) string {
+func (w *walker) resolveUnionType(schema *openapi3.Schema, schemaKey ir.SchemaKey, group string) string {
 	branches := schema.OneOf
 	if len(branches) == 0 {
 		branches = schema.AnyOf
@@ -257,7 +257,7 @@ func discriminatorStillCovers(branches []unionBranch, disc *unionDiscriminator) 
 // objName is the content-based name resolved for an inline object branch (see
 // objectBranchNames); it is "" for non-object branches and for object branches
 // whose content name collided with a sibling.
-func (w *walker) classifyBranch(ref *openapi3.SchemaRef, parentKey, group string, branchIdx int, objName string) unionBranch {
+func (w *walker) classifyBranch(ref *openapi3.SchemaRef, parentKey ir.SchemaKey, group string, branchIdx int, objName string) unionBranch {
 	if ref == nil {
 		return unionBranch{}
 	}
@@ -301,7 +301,7 @@ func (w *walker) classifyBranch(ref *openapi3.SchemaRef, parentKey, group string
 	if s.Type.Is(openapi3.TypeArray) {
 		elemType := goTypeRawMessage
 		if s.Items != nil {
-			elemType = w.walkSchema(s.Items, parentKey+"Item", group, false)
+			elemType = w.walkSchema(s.Items, parentKey.Item(), group, false)
 		}
 		sliceType := "[]" + elemType
 		return unionBranch{
@@ -323,7 +323,9 @@ func (w *walker) classifyBranch(ref *openapi3.SchemaRef, parentKey, group string
 // passes "" when content naming collided with a sibling, in which case the
 // branch falls back to a positional Object<idx> suffix so the two remain
 // distinct types.
-func (w *walker) classifyObjectBranch(s *openapi3.Schema, parentKey, group string, branchIdx int, versionAdded, name string) unionBranch {
+func (w *walker) classifyObjectBranch(
+	s *openapi3.Schema, parentKey ir.SchemaKey, group string, branchIdx int, versionAdded, name string,
+) unionBranch {
 	// Open object (additionalProperties) with no declared properties. A composed
 	// branch carries its properties on its allOf members, so it is not open.
 	if len(s.Properties) == 0 && len(s.AllOf) == 0 {
@@ -343,7 +345,7 @@ func (w *walker) classifyObjectBranch(s *openapi3.Schema, parentKey, group strin
 	if name == "" {
 		name = fmt.Sprintf("Object%d", branchIdx)
 	}
-	childKey := fmt.Sprintf("%s.%s", parentKey, name)
+	childKey := parentKey.Branch(name)
 	// A composed branch merges its allOf members into one struct, which
 	// resolveInlineSchema routes (including the narrowed-union case a struct merge
 	// would flatten away). A plain object registers directly; routing it through
@@ -470,15 +472,16 @@ func isObjectShaped(s *openapi3.Schema) bool {
 // classifyRefBranch resolves a $ref-bearing union branch into its unionBranch.
 // Handles aliases (scalar primitives), primitive results from named schemas,
 // map and slice composite types, and named object refs.
-func (w *walker) classifyRefBranch(ref *openapi3.SchemaRef, parentKey, group string) unionBranch {
-	key := refToSchemaKey(ref.Ref)
-	if goType, ok := isScalarAlias(key); ok {
+func (w *walker) classifyRefBranch(ref *openapi3.SchemaRef, parentKey ir.SchemaKey, group string) unionBranch {
+	name := refToSchemaKey(ref.Ref)
+	if goType, ok := isScalarAlias(name); ok {
 		return unionBranch{
 			Name:       primitiveBranchName(goType),
 			GoType:     goType,
 			TokenClass: tokenClassForPrimitive(goType),
 		}
 	}
+	key := ir.RootKey(name)
 
 	goTypeName := w.walkSchema(ref, parentKey, group, false)
 	if goTypeName == "" || goTypeName == goTypeRawMessage {
@@ -666,7 +669,7 @@ func renameBranchesShadowingTypeNames(unionName string, branches []unionBranch) 
 		// that type is the union's own child, not an independent sibling union, so
 		// there is nothing to disambiguate against. Renaming those would corrupt
 		// every inline branch name.
-		if !b.IsRef || b.SchemaKey == "" {
+		if !b.IsRef || b.SchemaKey.IsZero() {
 			continue
 		}
 		branchType := unwrapTypeName(b.GoType)
@@ -687,7 +690,7 @@ func renameBranchesShadowingTypeNames(unionName string, branches []unionBranch) 
 // this site. A branch that is not a $ref, or whose schema yields no distinct name,
 // is left alone.
 func renameToSchemaLocal(b *unionBranch) {
-	if !b.IsRef || b.SchemaKey == "" {
+	if !b.IsRef || b.SchemaKey.IsZero() {
 		return
 	}
 	replacement := schemaLocalGoName(b.SchemaKey)
@@ -768,8 +771,8 @@ func mapValueTypeName(goType string) string {
 
 // unionBranchKey identifies a $ref branch of a union by both schema keys.
 type unionBranchKey struct {
-	union  string
-	branch string
+	union  ir.SchemaKey
+	branch ir.SchemaKey
 }
 
 // releasedBranchNames pins the names of released union branches that the spec
@@ -781,7 +784,10 @@ type unionBranchKey struct {
 var releasedBranchNames = map[unionBranchKey]string{
 	// The spec titles this branch "status"; v5.0.0 shipped it as
 	// BulkByScrollTaskStatus, which guides/usage-tasks.md documents.
-	{union: "_common___BulkByScrollTaskStatusOrException", branch: "_common___BulkByScrollTaskStatus"}: "BulkByScrollTaskStatus",
+	{
+		union:  ir.RootKey("_common___BulkByScrollTaskStatusOrException"),
+		branch: ir.RootKey("_common___BulkByScrollTaskStatus"),
+	}: "BulkByScrollTaskStatus",
 }
 
 // deriveBranchName extracts the branch name from a $ref or spec title.
@@ -809,7 +815,7 @@ var releasedBranchNames = map[unionBranchKey]string{
 //
 // unionKey is the union's own schema key; a branch listed in
 // releasedBranchNames for it keeps that name ahead of everything else.
-func deriveBranchName(ref *openapi3.SchemaRef, goTypeName, unionKey, schemaKey string) string {
+func deriveBranchName(ref *openapi3.SchemaRef, goTypeName string, unionKey, schemaKey ir.SchemaKey) string {
 	if name, ok := releasedBranchNames[unionBranchKey{union: unionKey, branch: schemaKey}]; ok {
 		return name
 	}
@@ -830,18 +836,18 @@ func deriveBranchName(ref *openapi3.SchemaRef, goTypeName, unionKey, schemaKey s
 	return baseGoName(goTypeName)
 }
 
-// schemaLocalGoName renders the Go-identifier form of a schema key's local
+// schemaLocalGoName renders the Go-identifier form of a root schema key's local
 // segment: the part after "___", which is the schema's own name within its group
-// ("_common.analysis___CustomAnalyzer" -> "CustomAnalyzer"). Keys with no "___"
-// separator (inline child keys such as "<parent>.<field>") have no local segment
-// to isolate and yield "".
+// ("_common.analysis___CustomAnalyzer" -> "CustomAnalyzer"). A key that is not a
+// root (an inline child reached through a property, item, value or branch) has
+// no local segment of its own and yields "".
 //
 // This deliberately skips schemaTypeName's group-prefixing: the caller wants the
 // unqualified name precisely because the enclosing union name already supplies
 // the group context.
-func schemaLocalGoName(schemaKey string) string {
-	_, local, ok := strings.Cut(schemaKey, "___")
-	if !ok || local == "" {
+func schemaLocalGoName(schemaKey ir.SchemaKey) string {
+	local := schemaKey.Local()
+	if local == "" {
 		return ""
 	}
 	return pascalFromSegments(local)
