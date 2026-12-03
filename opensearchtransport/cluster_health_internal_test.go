@@ -364,62 +364,106 @@ func TestDefaultHealthCheck_PromotesToClusterHealth(t *testing.T) {
 	require.Equal(t, healthCallsBefore+1, healthCalls.Load(), "second call should hit /_cluster/health")
 }
 
-func TestDefaultHealthCheck_ProbeSurvivesCallerCancel(t *testing.T) {
+// TestDefaultHealthCheck_ProbeRunsOnTransportContext checks that the async
+// cluster-health probe follows the transport's context, not the health check's:
+// canceling the health check's context once the probe is out does not stop it,
+// from either place DefaultHealthCheck launches it, and closing the transport does.
+func TestDefaultHealthCheck_ProbeRunsOnTransportContext(t *testing.T) {
 	t.Parallel()
 
-	var healthCalls atomic.Int64
-	probeStarted, markProbeStarted := context.WithCancel(t.Context())
-	probeReleased, releaseProbe := context.WithCancel(t.Context())
+	markRetryDue := func(conn *Connection) {
+		conn.setLifecycleBit(lcClusterHealthProbed)
+		conn.mu.Lock()
+		conn.mu.clusterHealthCheckedAt = time.Now().Add(-10 * time.Second)
+		conn.mu.Unlock()
+	}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/":
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(validOpenSearchRootResponse()))
-		case "/_cluster/health":
-			healthCalls.Add(1)
-			markProbeStarted()
-			select {
-			case <-probeReleased.Done():
-			case <-r.Context().Done():
-				return
+	tests := []struct {
+		name string
+		// setup puts the connection in the state that makes DefaultHealthCheck launch the probe.
+		setup func(*Connection)
+		// closeTransport cancels the transport's context instead of the health check's.
+		closeTransport bool
+		wantHealth     bool
+	}{
+		{name: "never probed, health check context canceled", setup: func(*Connection) {}, wantHealth: true},
+		{name: "retry after unavailable, health check context canceled", setup: markRetryDue, wantHealth: true},
+		{name: "never probed, transport closed", setup: func(*Connection) {}, closeTransport: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var healthCalls atomic.Int64
+			probeStarted, markProbeStarted := context.WithCancel(t.Context())
+			probeReleased, releaseProbe := context.WithCancel(t.Context())
+			t.Cleanup(releaseProbe)
+			probeAborted, markProbeAborted := context.WithCancel(t.Context())
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(validOpenSearchRootResponse()))
+				case "/_cluster/health":
+					healthCalls.Add(1)
+					markProbeStarted()
+					select {
+					case <-probeReleased.Done():
+					case <-r.Context().Done():
+						markProbeAborted()
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(validClusterHealthResponse()))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			serverURL, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			conn := &Connection{URL: serverURL}
+			tt.setup(conn)
+			client := newTestClient(t, server.Client().Transport)
+
+			callerCtx, cancelCaller := context.WithCancel(t.Context())
+			t.Cleanup(cancelCaller)
+			resp, err := client.DefaultHealthCheck(callerCtx, conn, serverURL)
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			if resp.Body != nil {
+				require.NoError(t, resp.Body.Close())
 			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(validClusterHealthResponse()))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
 
-	serverURL, err := url.Parse(server.URL)
-	require.NoError(t, err)
-	conn := &Connection{URL: serverURL}
-	client := newTestClient(t, server.Client().Transport)
+			select {
+			case <-probeStarted.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for async cluster-health probe to start")
+			}
 
-	callerCtx, cancelCaller := context.WithCancel(t.Context())
-	resp, err := client.DefaultHealthCheck(callerCtx, conn, serverURL)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	if resp.Body != nil {
-		require.NoError(t, resp.Body.Close())
+			if tt.closeTransport {
+				client.cancelFunc()
+				select {
+				case <-probeAborted.Done():
+				case <-time.After(2 * time.Second):
+					t.Fatal("closing the transport must abort the in-flight probe")
+				}
+			} else {
+				cancelCaller()
+				releaseProbe()
+				require.Eventually(t, conn.hasClusterHealth, 2*time.Second, 10*time.Millisecond,
+					"probe must complete after the health check's context is canceled")
+			}
+
+			require.Equal(t, tt.wantHealth, conn.hasClusterHealth())
+			require.Equal(t, int64(1), healthCalls.Load())
+		})
 	}
-
-	select {
-	case <-probeStarted.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for async cluster-health probe to start")
-	}
-	cancelCaller()
-	releaseProbe()
-
-	require.Eventually(t, func() bool {
-		return conn.hasClusterHealth()
-	}, 2*time.Second, 10*time.Millisecond,
-		"probe must complete under the transport context after the caller context is canceled")
-	require.Equal(t, int64(1), healthCalls.Load())
 }
 
 func TestDefaultHealthCheck_FallbackOnPermissionRevoked(t *testing.T) {
