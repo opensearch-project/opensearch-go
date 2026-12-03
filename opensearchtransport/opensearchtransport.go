@@ -2994,7 +2994,8 @@ func (tr *Transport) DefaultHealthCheck(ctx context.Context, conn *Connection, u
 	switch {
 	case conn.clusterHealthPending():
 		// Never probed -- launch async probe
-		go tr.probeClusterHealthLocal(ctx, conn, u, applyModifier)
+		//nolint:contextcheck // the cluster-health probe outlives this health check, so it runs on the transport's context
+		go tr.probeClusterHealthLocal(tr.ctx, conn, u, applyModifier)
 
 	case conn.clusterHealthUnavailable() && tr.maxRetryClusterHealth > 0:
 		// Previously unavailable (401/403 from cluster:monitor/health permission check) --
@@ -3013,7 +3014,8 @@ func (tr *Transport) DefaultHealthCheck(ctx context.Context, conn *Connection, u
 				(rand.Float64()*2-1)*tr.healthCheckJitter*float64(tr.maxRetryClusterHealth),
 			)
 			if elapsed > jitteredInterval {
-				go tr.probeClusterHealthLocal(ctx, conn, u, applyModifier)
+				//nolint:contextcheck // the cluster-health probe outlives this health check, so it runs on the transport's context
+				go tr.probeClusterHealthLocal(tr.ctx, conn, u, applyModifier)
 			}
 		}
 	}

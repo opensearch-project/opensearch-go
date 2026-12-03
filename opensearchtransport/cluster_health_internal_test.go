@@ -66,11 +66,14 @@ func validClusterHealthResponse() string {
 // newTestClient creates a minimal Client suitable for health check testing with the given transport.
 // Uses small timeouts and zero jitter for fast, deterministic tests.
 func newTestClient(transport http.RoundTripper) *Transport {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Transport{
 		transport:             transport,
 		healthCheckTimeout:    1 * time.Second,
 		healthCheckJitter:     0.0,
 		maxRetryClusterHealth: 50 * time.Millisecond,
+		ctx:                   ctx,
+		cancelFunc:            cancel,
 	}
 }
 
@@ -357,6 +360,61 @@ func TestDefaultHealthCheck_PromotesToClusterHealth(t *testing.T) {
 
 	require.Equal(t, rootCallsBefore, rootCalls.Load(), "second call should NOT hit GET /")
 	require.Equal(t, healthCallsBefore+1, healthCalls.Load(), "second call should hit /_cluster/health")
+}
+
+func TestDefaultHealthCheck_ProbeSurvivesCallerCancel(t *testing.T) {
+	t.Parallel()
+
+	var healthCalls atomic.Int64
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(validOpenSearchRootResponse()))
+		case "/_cluster/health":
+			healthCalls.Add(1)
+			close(probeStarted)
+			<-releaseProbe
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(validClusterHealthResponse()))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	serverURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	conn := &Connection{URL: serverURL}
+	client := newTestClient(server.Client().Transport)
+	t.Cleanup(func() { client.cancelFunc() })
+
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	resp, err := client.DefaultHealthCheck(callerCtx, conn, serverURL)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	if resp.Body != nil {
+		require.NoError(t, resp.Body.Close())
+	}
+
+	select {
+	case <-probeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async cluster-health probe to start")
+	}
+	cancelCaller()
+	close(releaseProbe)
+
+	require.Eventually(t, func() bool {
+		return conn.hasClusterHealth()
+	}, 2*time.Second, 10*time.Millisecond,
+		"probe must complete under the transport context after the caller context is canceled")
+	require.Equal(t, int64(1), healthCalls.Load())
 }
 
 func TestDefaultHealthCheck_FallbackOnPermissionRevoked(t *testing.T) {
