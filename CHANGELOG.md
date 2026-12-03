@@ -14,6 +14,8 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- Fix `BulkIndexer` sending one request at a time when the bulk client has no shard map for the documents (as with `NoShardRouter`) and the same document ID is written to more than one index, as in a dual write. The bulk client kept the order of writes by document ID alone, so a buffer that held an ID waited for every earlier buffer that held the same ID in any index. While `Add` waited for memory each buffer then waited for the one before it, and only the head of that chain could be sent. The order key now includes the index, the item's or else `BulkIndexerConfig.Index`, so writes of one ID to different indexes no longer wait for each other. Writes of one ID to the same index keep their order. The key also no longer treats a document ID and a routing value that are the same string as one document, so an item with no ID and a routing value no longer waits for a write of a document whose ID is that value ([#1424](https://github.com/opensearch-project/opensearch-go/pull/1424))
+
 ### Security
 
 ### Dependencies
