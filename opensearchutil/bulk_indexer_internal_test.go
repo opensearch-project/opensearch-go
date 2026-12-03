@@ -2148,8 +2148,9 @@ func TestAppendActionLineKnowsEveryField(t *testing.T) {
 }
 
 // TestBulkIndexerOrderKey: items that share an order key are written in the order
-// they were added. The key is the document id, else the item's routing, else the
-// bulk client's routing; an item with none has no order to keep.
+// they were added. The key is the item's index, else the bulk client's, with the
+// document id, else the item's routing, else the bulk client's routing; an item
+// with none of the last three has no order to keep.
 func TestBulkIndexerOrderKey(t *testing.T) {
 	t.Parallel()
 
@@ -2158,34 +2159,137 @@ func TestBulkIndexerOrderKey(t *testing.T) {
 	tests := []struct {
 		name          string
 		item          BulkIndexerItem
+		configIndex   string
 		configRouting string
-		want          string
+		want          orderKey
+		wantOrdered   bool
 	}{
-		{name: "document id", item: BulkIndexerItem{DocumentID: "doc-1"}, want: "doc-1"},
 		{
-			name: "document id outranks both routings",
-			item: BulkIndexerItem{DocumentID: "doc-1", Routing: &itemRouting}, configRouting: "config-routing", want: "doc-1",
-		},
-		{name: "item routing", item: BulkIndexerItem{Routing: &itemRouting}, want: "item-routing"},
-		{
-			name: "item routing outranks the indexer's",
-			item: BulkIndexerItem{Routing: &itemRouting}, configRouting: "config-routing", want: "item-routing",
+			name:        "document id",
+			item:        BulkIndexerItem{Index: "idx", DocumentID: "doc-1"},
+			want:        orderKey{index: "idx", value: "doc-1", by: orderByDocumentID},
+			wantOrdered: true,
 		},
 		{
-			name: "an empty item routing falls through to the indexer's",
-			item: BulkIndexerItem{Routing: &empty}, configRouting: "config-routing", want: "config-routing",
+			name:          "document id outranks both routings",
+			item:          BulkIndexerItem{Index: "idx", DocumentID: "doc-1", Routing: &itemRouting},
+			configRouting: "config-routing",
+			want:          orderKey{index: "idx", value: "doc-1", by: orderByDocumentID},
+			wantOrdered:   true,
 		},
-		{name: "indexer routing", configRouting: "config-routing", want: "config-routing"},
-		{name: "nothing to order by", want: ""},
+		{
+			name:        "item routing",
+			item:        BulkIndexerItem{Index: "idx", Routing: &itemRouting},
+			want:        orderKey{index: "idx", value: "item-routing", by: orderByRouting},
+			wantOrdered: true,
+		},
+		{
+			name:          "item routing outranks the indexer's",
+			item:          BulkIndexerItem{Index: "idx", Routing: &itemRouting},
+			configRouting: "config-routing",
+			want:          orderKey{index: "idx", value: "item-routing", by: orderByRouting},
+			wantOrdered:   true,
+		},
+		{
+			name:          "an empty item routing falls through to the indexer's",
+			item:          BulkIndexerItem{Index: "idx", Routing: &empty},
+			configRouting: "config-routing",
+			want:          orderKey{index: "idx", value: "config-routing", by: orderByRouting},
+			wantOrdered:   true,
+		},
+		{
+			name:          "indexer routing",
+			item:          BulkIndexerItem{Index: "idx"},
+			configRouting: "config-routing",
+			want:          orderKey{index: "idx", value: "config-routing", by: orderByRouting},
+			wantOrdered:   true,
+		},
+		{
+			name:        "the item's index outranks the indexer's",
+			item:        BulkIndexerItem{Index: "idx", DocumentID: "doc-1"},
+			configIndex: "config-idx",
+			want:        orderKey{index: "idx", value: "doc-1", by: orderByDocumentID},
+			wantOrdered: true,
+		},
+		{
+			name:        "no item index falls through to the indexer's",
+			item:        BulkIndexerItem{DocumentID: "doc-1"},
+			configIndex: "config-idx",
+			want:        orderKey{index: "config-idx", value: "doc-1", by: orderByDocumentID},
+			wantOrdered: true,
+		},
+		{
+			name:        "no index at all",
+			item:        BulkIndexerItem{DocumentID: "doc-1"},
+			want:        orderKey{value: "doc-1", by: orderByDocumentID},
+			wantOrdered: true,
+		},
+		{
+			name:        "nothing to order by",
+			item:        BulkIndexerItem{Index: "idx"},
+			configIndex: "config-idx",
+			want:        orderKey{},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			bi := &bulkClient{config: BulkIndexerConfig{Routing: tt.configRouting}}
+			bi := &bulkClient{config: BulkIndexerConfig{Index: tt.configIndex, Routing: tt.configRouting}}
 
-			require.Equal(t, tt.want, bi.orderKey(tt.item))
+			got := bi.orderKeyFor(tt.item)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantOrdered, got.ordered())
+		})
+	}
+}
+
+// TestBulkIndexerOrderKeyEquality: two items share an order key exactly when
+// they name the same document, whatever strings they carry.
+func TestBulkIndexerOrderKeyEquality(t *testing.T) {
+	t.Parallel()
+
+	routing := "x"
+
+	tests := []struct {
+		name        string
+		configIndex string
+		a, b        BulkIndexerItem
+		wantEqual   bool
+	}{
+		{
+			name:      "one id in one index",
+			a:         BulkIndexerItem{Index: "idx", DocumentID: "x"},
+			b:         BulkIndexerItem{Index: "idx", DocumentID: "x"},
+			wantEqual: true,
+		},
+		{
+			name:        "one id, once with the item's index and once with the indexer's",
+			configIndex: "idx",
+			a:           BulkIndexerItem{Index: "idx", DocumentID: "x"},
+			b:           BulkIndexerItem{DocumentID: "x"},
+			wantEqual:   true,
+		},
+		{
+			name: "one id in two indexes",
+			a:    BulkIndexerItem{Index: "idx-a", DocumentID: "x"},
+			b:    BulkIndexerItem{Index: "idx-b", DocumentID: "x"},
+		},
+		{
+			name: "an id and a routing value that are the same string",
+			a:    BulkIndexerItem{Index: "idx", DocumentID: "x"},
+			b:    BulkIndexerItem{Index: "idx", Routing: &routing},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			bi := &bulkClient{config: BulkIndexerConfig{Index: tt.configIndex}}
+
+			require.Equal(t, tt.wantEqual, bi.orderKeyFor(tt.a) == bi.orderKeyFor(tt.b))
 		})
 	}
 }
