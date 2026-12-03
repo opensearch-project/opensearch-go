@@ -17,98 +17,120 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestBulkIndexerKeepsOrderOfDocumentsWithoutAShard: documents of one id are
-// written in the order they were added whether or not the bulk client can place them
-// in a shard. With no shard router, a request is held and a later write of the
-// same id waits for it, where a write of another id does not.
+// TestBulkIndexerKeepsOrderOfDocumentsWithoutAShard: documents of one order key
+// are written in the order they were added whether or not the bulk client can
+// place them in a shard. With no shard router and the server holding every
+// request, a write waits for an earlier one of the same key, where a write of
+// another key goes out with it. The key is the index with the document id, else
+// the routing value.
 func TestBulkIndexerKeepsOrderOfDocumentsWithoutAShard(t *testing.T) {
 	t.Parallel()
 
-	newIndexer := func(t *testing.T) (*fakeServer, BulkIndexer) {
-		t.Helper()
-
-		server := newFakeServer(newFakeCluster(nil, "n0"))
-		server.gate = make(chan struct{})
-		server.entered = make(chan string, 8)
-
-		// One byte sends every document as a request of its own.
-		return server, newBulkClient(t, server, BulkIndexerConfig{
-			ShardRouter: NoShardRouter, FlushBytes: 1, FlushInterval: time.Hour,
-		})
+	type doc struct {
+		index, id, routing string
 	}
 
-	t.Run("one id", func(t *testing.T) {
-		t.Parallel()
+	tests := []struct {
+		name        string
+		configIndex string
+		docs        []doc
+		// wantOut is how many requests are out together while the server holds them.
+		wantOut int
+		// inOrder is whether every document must reach the server in the order added.
+		inOrder bool
+	}{
+		{
+			name:    "one id written five times",
+			docs:    []doc{{"idx", "a", ""}, {"idx", "a", ""}, {"idx", "a", ""}, {"idx", "a", ""}, {"idx", "a", ""}},
+			wantOut: 1,
+			inOrder: true,
+		},
+		{
+			name:    "one routing value written twice",
+			docs:    []doc{{"idx", "", "r"}, {"idx", "", "r"}},
+			wantOut: 1,
+			inOrder: true,
+		},
+		{
+			name:        "one id, once with the item's index and once with the indexer's",
+			configIndex: "idx",
+			docs:        []doc{{"idx", "a", ""}, {"", "a", ""}},
+			wantOut:     1,
+			inOrder:     true,
+		},
+		{
+			name:    "different ids",
+			docs:    []doc{{"idx", "a", ""}, {"idx", "b", ""}},
+			wantOut: 2,
+		},
+		{
+			name:    "one id in two indexes",
+			docs:    []doc{{"idx-a", "a", ""}, {"idx-b", "a", ""}},
+			wantOut: 2,
+		},
+		{
+			name:    "an id and a routing value that are the same string",
+			docs:    []doc{{"idx", "a", ""}, {"idx", "", "a"}},
+			wantOut: 2,
+		},
+	}
 
-		server, bi := newIndexer(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		addDoc(t, bi, "idx", "a", 1)
-		<-server.entered
-		addDoc(t, bi, "idx", "a", 2)
+			server := newFakeServer(newFakeCluster(nil, "n0"))
+			server.gate = make(chan struct{})
+			server.entered = make(chan string, len(tt.docs))
 
-		require.Eventually(t, func() bool { return sealedWaiting(bi) == 1 },
-			10*time.Second, 10*time.Millisecond, "the second write waits for the first, which is still held")
-		require.Len(t, server.requests(), 1)
+			// One byte sends every document as a request of its own.
+			bi := newBulkClient(t, server, BulkIndexerConfig{
+				ShardRouter: NoShardRouter, FlushBytes: 1, FlushInterval: time.Hour, Index: tt.configIndex,
+			})
 
-		close(server.gate)
-		require.NoError(t, bi.Close(t.Context()))
-
-		var seqs []int
-		for _, req := range server.requests() {
-			for _, a := range req.actions {
-				seqs = append(seqs, a.seq)
+			added := make([]int, 0, len(tt.docs))
+			for i, d := range tt.docs {
+				seq := i + 1
+				item := BulkIndexerItem{Index: d.index, Action: actionIndex, DocumentID: d.id, Body: seqBody(seq)}
+				if d.routing != "" {
+					item.Routing = &d.routing
+				}
+				require.NoError(t, bi.Add(t.Context(), item))
+				added = append(added, seq)
 			}
-		}
-		require.Equal(t, []int{1, 2}, seqs)
-		require.Equal(t, 1, server.maxInflight())
-	})
 
-	t.Run("different ids", func(t *testing.T) {
-		t.Parallel()
-
-		server, bi := newIndexer(t)
-
-		addDoc(t, bi, "idx", "a", 1)
-		addDoc(t, bi, "idx", "b", 2)
-
-		for range 2 {
-			select {
-			case <-server.entered:
-			case <-time.After(10 * time.Second):
-				require.FailNow(t, "requests for different ids must be out together")
+			for i := range tt.wantOut {
+				select {
+				case <-server.entered:
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "requests must be out together", "only %d of %d", i, tt.wantOut)
+				}
 			}
-		}
+			require.Eventually(t, func() bool { return sealedWaiting(bi) == len(tt.docs)-tt.wantOut },
+				10*time.Second, 10*time.Millisecond, "the rest wait for the earlier writes of their key")
 
-		close(server.gate)
-		require.NoError(t, bi.Close(t.Context()))
-		require.Equal(t, 2, server.maxInflight())
-	})
+			close(server.gate)
+			require.NoError(t, bi.Close(t.Context()))
 
-	t.Run("a finished request releases what followed it", func(t *testing.T) {
-		t.Parallel()
-
-		server, bi := newIndexer(t)
-
-		for seq := 1; seq <= 5; seq++ {
-			addDoc(t, bi, "idx", "a", seq)
-		}
-		close(server.gate)
-		require.NoError(t, bi.Close(t.Context()))
-
-		var seqs []int
-		for _, req := range server.requests() {
-			for _, a := range req.actions {
-				seqs = append(seqs, a.seq)
+			var seqs []int
+			for _, req := range server.requests() {
+				for _, a := range req.actions {
+					seqs = append(seqs, a.seq)
+				}
 			}
-		}
-		require.Equal(t, []int{1, 2, 3, 4, 5}, seqs, "in the order added, none lost")
-		require.Equal(t, 1, server.maxInflight())
+			if tt.inOrder {
+				require.Equal(t, added, seqs, "in the order added, none lost")
+			} else {
+				require.ElementsMatch(t, added, seqs, "none lost")
+			}
+			require.Equal(t, tt.wantOut, server.maxInflight())
 
-		sched := bi.(*bulkClient).sched
-		sched.Lock()
-		defer sched.Unlock()
-		require.Empty(t, sched.lastByID, "nothing is remembered once the buffers have finished")
-	})
+			sched := bi.(*bulkClient).sched
+			sched.Lock()
+			defer sched.Unlock()
+			require.Empty(t, sched.lastByID, "nothing is remembered once the buffers have finished")
+		})
+	}
 }
 
 // sealedWaiting is how many sealed buffers the bulk client holds back from sending.
