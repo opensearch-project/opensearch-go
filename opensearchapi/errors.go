@@ -43,9 +43,17 @@ type PartialBulkError struct {
 
 var _ PartialFailureError = (*PartialBulkError)(nil)
 
+// Error returns the count of failed items and, when one carries the server's
+// error, the first such item's status and error.
 func (e *PartialBulkError) Error() string {
 	total := e.SucceededCount + len(e.FailedItems)
-	return fmt.Sprintf("bulk operation partially failed: %d/%d items failed", len(e.FailedItems), total)
+	msg := fmt.Sprintf("bulk operation partially failed: %d/%d items failed", len(e.FailedItems), total)
+	for i := range e.FailedItems {
+		if item := &e.FailedItems[i]; item.Error != nil && item.Error.Type != "" {
+			return fmt.Sprintf("%s; first failure: status %d: %s", msg, item.Status, item.Error)
+		}
+	}
+	return msg
 }
 
 // IsPartial implements [PartialFailureError].
@@ -66,8 +74,11 @@ type PartialSearchError struct {
 
 var _ PartialFailureError = (*PartialSearchError)(nil)
 
+// Error returns the count of failed shards and, when the server described one,
+// the first failure: where it happened and why.
 func (e *PartialSearchError) Error() string {
-	return fmt.Sprintf("search partially failed: %d/%d shards failed", e.FailedShards, e.TotalShards)
+	msg := fmt.Sprintf("search partially failed: %d/%d shards failed", e.FailedShards, e.TotalShards)
+	return msg + firstShardFailure(e.Failures)
 }
 
 // IsPartial implements [PartialFailureError].
@@ -128,9 +139,17 @@ type MultiSearchItemError struct {
 
 var _ PartialFailureError = (*MultiSearchItemError)(nil)
 
+// Error returns the count of failed sub-queries and, when one carries the
+// server's error, the first such sub-query's position, status and error.
 func (e *MultiSearchItemError) Error() string {
 	total := e.SucceededCount + len(e.Items)
-	return fmt.Sprintf("multi-search partially failed: %d/%d sub-queries failed", len(e.Items), total)
+	msg := fmt.Sprintf("multi-search partially failed: %d/%d sub-queries failed", len(e.Items), total)
+	for i := range e.Items {
+		if item := &e.Items[i]; item.Error.Type != "" {
+			return fmt.Sprintf("%s; first failure: sub-query %d, status %d: %s", msg, item.Index, item.Status, item.Error)
+		}
+	}
+	return msg
 }
 
 // IsPartial implements [PartialFailureError].
@@ -359,6 +378,34 @@ func (e *UnionBranchError) Unwrap() error { return e.Err }
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
+
+// firstShardFailure returns "; first failure: " and the first of failures that
+// carries the server's error, with the index, shard and node it names, or ""
+// when none does.
+func firstShardFailure(failures []ShardSearchFailure) string {
+	for i := range failures {
+		f := &failures[i]
+		if f.Reason.Type == "" {
+			continue
+		}
+		var b strings.Builder
+		b.WriteString("; first failure: ")
+		if f.Index != nil {
+			b.WriteString("index ")
+			b.WriteString(*f.Index)
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "shard %d", f.Shard)
+		if f.Node != nil {
+			b.WriteString(", node ")
+			b.WriteString(*f.Node)
+		}
+		b.WriteString(": ")
+		b.WriteString(f.Reason.String())
+		return b.String()
+	}
+	return ""
+}
 
 // IsPartialFailure reports whether err is a partial failure.
 func IsPartialFailure(err error) bool {
