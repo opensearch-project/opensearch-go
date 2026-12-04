@@ -175,7 +175,9 @@ type BulkError struct {
 }
 
 // Error returns the cause's message, or for an item the cluster rejected, the
-// action, the document ID and the cluster's reason.
+// action, the document ID, the cluster's reason and, when the cluster sent one,
+// the chain of causes under it, as [opensearchapi.ErrorCause.String] writes it.
+// The reason alone, such as "failed to parse", rarely says why; the chain does.
 func (e *BulkError) Error() string {
 	if e.Err != nil {
 		return e.Err.Error()
@@ -191,7 +193,11 @@ func (e *BulkError) Error() string {
 			reason = *e.Resp.Error.Reason
 		}
 
-		return fmt.Sprintf("%q %q rejected: %q: %q", e.action, id, e.Resp.Error.Type, reason)
+		msg := fmt.Sprintf("%q %q rejected: %q: %q", e.action, id, e.Resp.Error.Type, reason)
+		if e.Resp.Error.CausedBy != nil {
+			msg += ", caused by: " + e.Resp.Error.CausedBy.String()
+		}
+		return msg
 	}
 
 	return fmt.Sprintf("%q %q rejected: status %d", e.action, id, e.Status)

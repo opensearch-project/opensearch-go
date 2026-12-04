@@ -262,7 +262,7 @@ func TestBulkIndexerIntegration(t *testing.T) {
 
 					// Track failures for debugging
 					var failureCount int
-					var firstFailure string // describeBulkError of the first OnError
+					var firstFailure string // the message of the first OnError
 
 					for i := 1; i <= int(tt.numItems); i++ { // #nosec G115 -- checked bounds above
 						err := bi.Add(ctx, opensearchutil.BulkIndexerItem{
@@ -278,12 +278,12 @@ func TestBulkIndexerIntegration(t *testing.T) {
 							OnError: func(ctx context.Context, item opensearchutil.BulkIndexerItem, err *opensearchutil.BulkError) {
 								failureCount++
 								if firstFailure == "" {
-									firstFailure = describeBulkError(err)
+									firstFailure = err.Error()
 								}
 								// Only log individual failures if unexpected or in debug mode
 								if (tt.numFailed == 0 || testutil.IsDebugEnabled(t)) && failureCount <= 5 {
 									t.Logf("[%s] FAILURE: id=%s, index=%s, status=%d, err=%s",
-										tt.action, item.DocumentID, err.Resp.Index, err.Resp.Status, describeBulkError(err))
+										tt.action, item.DocumentID, err.Resp.Index, err.Resp.Status, err.Error())
 								}
 							},
 						})
@@ -340,7 +340,7 @@ func TestBulkIndexerIntegration(t *testing.T) {
 					defer cancel()
 
 					var failureCount int
-					var firstFailure string // describeBulkError of the first OnError
+					var firstFailure string // the message of the first OnError
 
 					indexA := testutil.MustUniqueString(t, "test-index-a")
 					indexB := testutil.MustUniqueString(t, "test-index-b")
@@ -393,10 +393,10 @@ func TestBulkIndexerIntegration(t *testing.T) {
 							OnError: func(ctx context.Context, item opensearchutil.BulkIndexerItem, err *opensearchutil.BulkError) {
 								failureCount++
 								if firstFailure == "" {
-									firstFailure = describeBulkError(err)
+									firstFailure = err.Error()
 								}
 								t.Logf("[Multiple indices] FAILURE: id=%s, index=%s, status=%d, err=%s",
-									item.DocumentID, err.Resp.Index, err.Resp.Status, describeBulkError(err))
+									item.DocumentID, err.Resp.Index, err.Resp.Status, err.Error())
 							},
 						})
 						if err != nil {
@@ -418,10 +418,10 @@ func TestBulkIndexerIntegration(t *testing.T) {
 							OnError: func(ctx context.Context, item opensearchutil.BulkIndexerItem, err *opensearchutil.BulkError) {
 								failureCount++
 								if firstFailure == "" {
-									firstFailure = describeBulkError(err)
+									firstFailure = err.Error()
 								}
 								t.Logf("[Multiple indices] FAILURE: index=%s, status=%d, err=%s",
-									err.Resp.Index, err.Resp.Status, describeBulkError(err))
+									err.Resp.Index, err.Resp.Status, err.Error())
 							},
 						})
 						if err != nil {
@@ -443,10 +443,10 @@ func TestBulkIndexerIntegration(t *testing.T) {
 							OnError: func(ctx context.Context, item opensearchutil.BulkIndexerItem, err *opensearchutil.BulkError) {
 								failureCount++
 								if firstFailure == "" {
-									firstFailure = describeBulkError(err)
+									firstFailure = err.Error()
 								}
 								t.Logf("[Multiple indices] FAILURE: index=%s, status=%d, err=%s",
-									err.Resp.Index, err.Resp.Status, describeBulkError(err))
+									err.Resp.Index, err.Resp.Status, err.Error())
 							},
 						})
 						if err != nil {
