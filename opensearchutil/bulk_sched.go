@@ -174,6 +174,12 @@ type nodeState struct {
 	// bounds.
 	queued, inflight int
 	flightBytes      int64
+	// serverShare is the smoothed share of a request's time that it spends at the
+	// node, from the took of its responses: 1 when the wire costs nothing, and less
+	// the longer requests spend on it. shareKnown is set once a response has said.
+	// See nodeReqLimit.
+	serverShare float64
+	shareKnown  bool
 	// bufferFrac and slowdown are smoothed readings of the node for the statistics:
 	// the size of its shards' buffers as a fraction of the most they get, and how much
 	// longer than expected the node takes for its requests. Guarded by the
@@ -197,7 +203,8 @@ type nodeState struct {
 	// sink serves documents that belong to no shard.
 	sink *shardState
 	// windowHeld is the pump pass in which a sealed buffer for the node was held
-	// back by windowBytes alone. The node takes nothing else in that pass, and
+	// back by the node itself, its byte window or its request limit, and not by
+	// NumWorkers. The node takes nothing else in that pass, and
 	// sealFullest seals nothing for it until a later pass finds it free; see mayGo.
 	windowHeld uint64
 	// stats holds the node's statistics as atomics, for GetTargetStats to read.
@@ -212,9 +219,8 @@ type nodeState struct {
 // halves it when the pool's queue reaches half its capacity or grows by more than
 // the pool's thread count between polls.
 //
-// Nothing caps the requests to one node by count. A shard has one request out at
-// a time, its buffer is sized from its latency, a 429 shrinks windowBytes, and
-// MaxMemoryBytes bounds what is out to every node together.
+// The window caps nothing for shard buffers: nodeReqLimit caps the requests to a
+// node, from the pool's configured size.
 func (ns *nodeState) windowReqs() int {
 	p := ns.node.pool()
 	if p.Overloaded {
@@ -624,12 +630,73 @@ func (s *scheduler) seal(b *buffer, trigger flushTrigger, ctx context.Context) {
 }
 
 // nodeHasRoom reports whether the node can take one more request of size bytes now:
-// NumWorkers leaves room for it (see hasWorker), and its byte window has room for
-// it. pump sends a buffer only
-// when it holds, and sealFullest seals one early only when it holds, so that a
-// buffer sealed for memory goes out at once.
+// NumWorkers leaves room for it (see hasWorker), the node has fewer requests out
+// than its write threads can work through (see nodeReqLimit), and its byte window
+// has room for it. pump sends a buffer only when it holds, and sealFullest seals
+// one early only when it holds, so that a buffer sealed for memory goes out at
+// once.
 func (s *scheduler) nodeHasRoom(ns *nodeState, bytes int64) bool {
+	if n := ns.nodeReqLimit(); n > 0 && ns.inflight >= n {
+		return false
+	}
+
 	return s.hasWorker(ns) && ns.windowBytes.CanWrite(ns.flightBytes, bytes)
+}
+
+// nodeReqsPerWriteThread is how many requests a node may have out for each thread
+// of its write pool: one at work on each thread and one waiting behind it, so that
+// a thread that finishes finds its next request already there.
+const nodeReqsPerWriteThread = 2
+
+// nodeReqLimit is the most requests the node may have out at once, or 0, no
+// limit, until the node reports its write pool's size. It keeps
+// nodeReqsPerWriteThread requests at the node for each thread of the pool. A
+// request past what the threads and the one waiting behind each can take only
+// waits in the node's queue, adding to every request's latency and nothing to
+// throughput, and once the queue is full the node refuses it with a 429.
+//
+// A request out is not at the node for all of its time: it is also on the wire,
+// to the node and back. By Little's law the requests at the node are the requests
+// out times the share of their time they spend there, serverShare, so the limit
+// on requests out is the limit at the node over that share. With no time on the
+// wire it is nodeReqsPerWriteThread for each thread; on a link whose round trip is
+// as long as the node's work it is twice that. A node whose share is not known
+// yet is held to the limit at the node.
+//
+// The limit follows the node's configured threads, not the transport's window,
+// which moves once per statistics poll and halves whenever the queue fills.
+func (ns *nodeState) nodeReqLimit() int {
+	threads := max(ns.node.pool().MaxWindow, 0)
+	if threads == 0 {
+		return 0
+	}
+	atNode := float64(nodeReqsPerWriteThread * threads)
+	if !ns.shareKnown {
+		return int(atNode)
+	}
+
+	return int(math.Ceil(atNode / math.Max(ns.serverShare, minServerShare)))
+}
+
+// minServerShare is the smallest share of a request's time at the node that
+// nodeReqLimit reads, so that a took the node rounds down to 0, or a link far
+// slower than the node, does not take the limit off altogether: the limit is at
+// most 1/minServerShare times what it is with nothing on the wire.
+const minServerShare = 1.0 / 16
+
+// learnServerShare folds the share of the flush's time that it spent at the node
+// into serverShare. A flush with no took to read leaves it as it was.
+func (ns *nodeState) learnServerShare(f flushResult) {
+	if f.tookLatency <= 0 {
+		return
+	}
+	share := math.Min(float64(f.took)/float64(f.tookLatency), 1)
+	if !ns.shareKnown {
+		ns.serverShare, ns.shareKnown = share, true
+
+		return
+	}
+	ns.serverShare = smooth(ns.serverShare, share)
 }
 
 // hasWorker reports whether NumWorkers leaves room for one more request to ns.
@@ -892,6 +959,7 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 		ns.windowBytes.Grow(b.bytes)
 	}
 	ns.flightBytes -= b.bytes
+	ns.learnServerShare(result)
 
 	// A shard's first flush is measured against the best the node has shown, which
 	// the node learns after this flush is folded in, so that a shard that starts while
@@ -1181,6 +1249,8 @@ func makeFlushResult(node Node, bytes int64, latency time.Duration, w *worker) f
 	f := flushResult{
 		bytes:              bytes,
 		latency:            latency,
+		took:               w.took,
+		tookLatency:        w.tookBusy,
 		served:             w.served,
 		rejected:           w.throttled,
 		failed:             w.failed,

@@ -65,11 +65,15 @@ then grows back slowly. A buffer that would take a node past its window waits fo
 to be answered. [BulkSizing] turns either controller off, [ShardFixed] for the shard buffers and
 [TargetFixed] for the node windows, and sets the PID gains.
 
-Nothing limits the number of requests in flight to a node: one request per shard, the shard buffers
-and the node windows do, and MaxMemoryBytes bounds what is in flight to every node together.
-NumWorkers, when set, caps the requests in flight to every node together, and leaves one of them to
-the other nodes when there are several. The write thread pool window that the transport tracks for
-each node is a signal, not a limit: it chooses the node for documents that belong to no shard.
+A node is held to two requests at the node for each thread of its write pool, as the node reports
+the pool's size: one at work on each thread and one waiting behind it. More would only wait in the
+node's queue, and be refused with a 429 once it filled. Requests in flight also spend time on the
+wire, so the limit on requests in flight is that over the share of a request's time spent at the
+node, which the took of the node's responses tells. A node that has not reported its pool's size is
+not limited this way. NumWorkers, when set, caps the requests in flight to every node
+together, and leaves one of them to the other nodes when there are several. The write thread pool
+window that the transport tracks for each node, which moves once per statistics poll, is a signal,
+not a limit: it chooses the node for documents that belong to no shard.
 
 An operator can override those settings without a code change, through environment variables read
 when the bulk client is built. A variable that is set and valid wins over the code:

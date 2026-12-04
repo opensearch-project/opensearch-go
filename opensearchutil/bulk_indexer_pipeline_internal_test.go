@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchtransport"
 )
 
 // fixedBatches makes a batch exactly n of the items estimateItemBytes sizes at
@@ -366,14 +367,16 @@ func TestBulkIndexerHotShardDoesNotHoldBackTheOthers(t *testing.T) {
 // TestBulkIndexerPoolWindowDoesNotCapRequests: the write pool window the
 // transport reports ranks nodes and does not hold requests back, whether it is
 // small, the node is reported refusing writes, or it is above the bulk client's own
-// limit. A node has as many requests out as NumWorkers allows; a 429 is what backs
-// it off.
+// limit. A node with write threads enough has as many requests out as NumWorkers
+// allows; a 429 is what backs it off.
 func TestBulkIndexerPoolWindowDoesNotCapRequests(t *testing.T) {
 	t.Parallel()
 
 	const (
 		shards     = 8
 		numWorkers = 4
+		// threads is the write pool's size, enough not to hold back NumWorkers.
+		threads = 8
 	)
 
 	tests := []struct {
@@ -392,20 +395,14 @@ func TestBulkIndexerPoolWindowDoesNotCapRequests(t *testing.T) {
 
 			m := DefaultShardMap(shards)
 			cluster := newFakeCluster(map[string]ShardMap{"alpha": m}, "n0")
-			cluster.setWindow(tt.window, tt.writeOverloaded)
+			cluster.setPool(opensearchtransport.PoolWindow{
+				Window: tt.window, MaxWindow: threads, Overloaded: tt.writeOverloaded,
+			})
 			server := newFakeServer(cluster)
 			server.gate = make(chan struct{})
 			server.entered = make(chan string, shards)
 
-			// One document for each shard, each filling its buffer.
-			ids := map[int]string{}
-			for i := 0; len(ids) < shards; i++ {
-				id := fmt.Sprintf("d%04d", i)
-				if _, ok := ids[m.Shard(id)]; !ok {
-					ids[m.Shard(id)] = id
-				}
-			}
-
+			ids := oneIDPerShard(m, shards)
 			cfg := fixedBatches(docBytes("alpha", "d0000", 1000), 1)
 			cfg.NumWorkers = numWorkers
 			bi := newBulkClient(t, server, cfg)
@@ -427,6 +424,110 @@ func TestBulkIndexerPoolWindowDoesNotCapRequests(t *testing.T) {
 			require.EqualValues(t, shards, bi.Stats().NumFlushed)
 		})
 	}
+}
+
+// TestBulkIndexerHoldsANodeToTwoRequestsAWriteThread: before any response has said
+// how long requests spend on the wire, a node has at most two requests out for
+// each thread of its write pool, as the node reports the pool's size: one at work
+// on each thread and one waiting behind it. More would only wait in the node's
+// queue, and be refused once it is full. Until the node reports its pool's size
+// nothing holds it back.
+func TestBulkIndexerHoldsANodeToTwoRequestsAWriteThread(t *testing.T) {
+	t.Parallel()
+
+	const shards = 16
+
+	tests := []struct {
+		name    string
+		threads int
+		wantOut int
+	}{
+		{name: "two write threads", threads: 2, wantOut: 4},
+		{name: "a pool of unknown size", threads: 0, wantOut: shards},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := DefaultShardMap(shards)
+			cluster := newFakeCluster(map[string]ShardMap{"alpha": m}, "n0")
+			cluster.setPool(opensearchtransport.PoolWindow{Window: 1, MaxWindow: tt.threads})
+			server := newFakeServer(cluster)
+			server.gate = make(chan struct{})
+			server.entered = make(chan string, shards)
+
+			ids := oneIDPerShard(m, shards)
+			bi := newBulkClient(t, server, fixedBatches(docBytes("alpha", "d0000", 1000), 1))
+
+			for shard := range shards {
+				addDoc(t, bi, "alpha", ids[shard], 1000+shard)
+			}
+
+			for range tt.wantOut {
+				require.Equal(t, "n0", receive(t, server.entered))
+			}
+			require.Eventually(t, func() bool { return sealedWaiting(bi) == shards-tt.wantOut },
+				10*time.Second, 10*time.Millisecond, "the rest wait for the node")
+			require.EqualValues(t, tt.wantOut, bi.Stats().InFlightRequests)
+
+			close(server.gate)
+			require.NoError(t, bi.Close(t.Context()))
+
+			require.Equal(t, tt.wantOut, server.maxInflight())
+			require.EqualValues(t, shards, bi.Stats().NumFlushed)
+		})
+	}
+}
+
+// TestNodeReqLimitAllowsForTimeOnTheWire: the requests a node may have out keep two
+// for each write thread at the node, so they grow with the share of a request's
+// time spent on the wire, which the took of its responses tells: by Little's law
+// the requests at the node are the requests out times the share of their time they
+// spend there.
+func TestNodeReqLimitAllowsForTimeOnTheWire(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		threads     int
+		took, total time.Duration
+		want        int
+	}{
+		{name: "no pool size reported", threads: 0, took: 10 * time.Millisecond, total: 10 * time.Millisecond, want: 0},
+		{name: "no response yet", threads: 6, want: 12},
+		{name: "nothing on the wire", threads: 6, took: 10 * time.Millisecond, total: 10 * time.Millisecond, want: 12},
+		{name: "as long on the wire as at the node", threads: 6, took: 10 * time.Millisecond, total: 20 * time.Millisecond, want: 24},
+		{name: "a quarter of the time at the node", threads: 6, took: 5 * time.Millisecond, total: 20 * time.Millisecond, want: 48},
+		{name: "a took rounded down to nothing", threads: 6, took: 0, total: 20 * time.Millisecond, want: 12 * 16},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ns := &nodeState{node: Node{Pool: func() opensearchtransport.PoolWindow {
+				return opensearchtransport.PoolWindow{Window: 1, MaxWindow: tt.threads}
+			}}}
+			ns.learnServerShare(flushResult{took: tt.took, tookLatency: tt.total})
+			require.Equal(t, tt.want, ns.nodeReqLimit())
+		})
+	}
+}
+
+// oneIDPerShard returns a document ID for each of the index's first n shards.
+func oneIDPerShard(m ShardMap, n int) map[int]string {
+	ids := map[int]string{}
+	for i := 0; len(ids) < n; i++ {
+		id := fmt.Sprintf("d%04d", i)
+		if shard := m.Shard(id); shard < n {
+			if _, ok := ids[shard]; !ok {
+				ids[shard] = id
+			}
+		}
+	}
+
+	return ids
 }
 
 // TestBulkIndexerKeepsOrderWhenAShardMapArrives covers an index whose shard map

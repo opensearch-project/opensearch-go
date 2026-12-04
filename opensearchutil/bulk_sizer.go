@@ -397,6 +397,11 @@ type flushResult struct {
 	// latency is the time the attempts took, from sending each request to the end of
 	// its response.
 	latency time.Duration
+	// took is the time the node reported, in each bulk response's took, that it spent
+	// on the attempts it answered, and tookLatency the latency of those attempts. took
+	// counts from the node receiving the request to its answer, so tookLatency less
+	// took is the time on the wire.
+	took, tookLatency time.Duration
 	// idleRTT is the node's round trip time on an idle connection, which is not
 	// the node's doing; 0 when unknown.
 	idleRTT time.Duration

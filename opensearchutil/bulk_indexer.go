@@ -238,14 +238,15 @@ type BulkIndexerConfig struct {
 	// the fewest out first. A cap of 1 sends one request at a time, and runs
 	// callbacks on one goroutine at a time.
 	//
-	// Nothing else caps requests by count, and nothing ties them to the local CPUs: a
-	// request out waits on the network and the cluster, not on a CPU here. A shard
-	// has one request out at a time, its buffer is sized from how fast the shard is
-	// served, a 429 from a node shrinks the bytes the bulk client may have out to it
-	// (see Sizing), and MaxMemoryBytes bounds what is out to every node together.
-	// The write pool window the transport tracks for a node chooses where documents
-	// that belong to no shard go, and caps nothing. Set NumWorkers to protect
-	// something local, such as a limit on open files or a proxy in the path.
+	// Nothing ties requests to the local CPUs: a request out waits on the network and
+	// the cluster, not on a CPU here. A node is held to two requests at the node for
+	// each thread of its write pool, as the node reports the pool's size, which its
+	// threads work through without queueing more, and to more out when requests spend
+	// time on the wire, as the took of its responses tells; a shard has one request out at a time, its
+	// buffer is sized from how fast the shard is served, a 429 from a node shrinks the
+	// bytes the bulk client may have out to it (see Sizing), and MaxMemoryBytes
+	// bounds what is out to every node together. Set NumWorkers to protect something
+	// local, such as a limit on open files or a proxy in the path.
 	NumWorkers int
 
 	// FlushBytes is the largest buffer the bulk client keeps for a shard, and so the
@@ -1953,6 +1954,11 @@ type worker struct {
 	// node's rate from.
 	sent int64
 	busy time.Duration
+	// took totals the time the node reported it spent on the requests it answered
+	// with a bulk response, and tookBusy the time those requests took as the bulk
+	// client saw them; what took leaves out is time on the wire. See
+	// flushResult.serverShare.
+	took, tookBusy time.Duration
 }
 
 // observeResponse records what the response to a bulk request says about the
@@ -1983,6 +1989,7 @@ func (w *worker) sendBuffer(b *buffer) {
 	w.node = b.dest
 	w.throttled, w.failed, w.served, w.tooLarge = false, false, false, 0
 	w.sent, w.busy = 0, 0
+	w.took, w.tookBusy = 0, 0
 	w.retired = nil
 
 	for _, item := range b.items {
@@ -2507,6 +2514,10 @@ func (w *worker) send(ctx context.Context, attempt int) (retryBatch, error) {
 	storeMax(&w.bi.stats.maxRequestDurationNanos, uint64(max(elapsed, 0)))
 	w.bi.stats.requestBytes.Add(uint64(max(size, 0)))
 	w.observeResponse(blk, err, size)
+	if blk != nil && blk.Took >= 0 && elapsed > 0 {
+		w.took += time.Duration(blk.Took) * time.Millisecond
+		w.tookBusy += elapsed
+	}
 
 	if obs := w.bi.config.Observer; obs != nil {
 		ev := BulkRequestEvent{

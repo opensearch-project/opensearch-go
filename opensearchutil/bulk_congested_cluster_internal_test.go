@@ -233,14 +233,15 @@ func runCongested(t *testing.T, cluster *fakeOpenSearch, bi BulkIndexer, docs, d
 // TestBulkIndexerReachesASteadyState runs the bulk client against a fakeOpenSearch
 // for a few seconds with producers adding documents as fast as it takes them, then
 // measures it over consecutive intervals, resetting the fake's counters before
-// each. A client that has settled sends the cluster what its write threads serve,
-// so throughput holds at their rate and the queue refuses nothing. Each interval
-// logs the throughput, the 429s, the queue wait and the time from Add to
-// OnSuccess of the documents acknowledged in it. Like TestBulkIndexerAgainstACongestedCluster
-// it checks only that every document is indexed.
+// each. A node is sent no more than two requests for each write thread, which its
+// threads and its queue hold, so once the client has settled the queue refuses
+// nothing, however many shards are ready: every interval has no 429. Each interval
+// logs the throughput, how busy the threads were, the queue wait and the time from
+// Add to OnSuccess of the documents acknowledged in it, which are for reading and
+// depend on the machine.
 func TestBulkIndexerReachesASteadyState(t *testing.T) {
 	if testing.Short() {
-		t.Skip("a measurement, not a check")
+		t.Skip("runs for seconds")
 	}
 
 	const (
@@ -253,14 +254,17 @@ func TestBulkIndexerReachesASteadyState(t *testing.T) {
 
 	tests := []struct {
 		shards, numWorkers int
+		// wire is the most time a response spends on the network.
+		wire time.Duration
 	}{
 		{shards: 48, numWorkers: 0},
 		{shards: 192, numWorkers: 0},
 		{shards: 192, numWorkers: nodes * threads},
+		{shards: 192, numWorkers: 0, wire: 20 * time.Millisecond},
 	}
 
 	for _, tt := range tests {
-		name := fmt.Sprintf("shards=%d/NumWorkers=%d", tt.shards, tt.numWorkers)
+		name := fmt.Sprintf("shards=%d/NumWorkers=%d/wire=%s", tt.shards, tt.numWorkers, tt.wire)
 		t.Run(name, func(t *testing.T) {
 			cluster := newFakeOpenSearch(fakeOSConfig{
 				Nodes:      nodes,
@@ -268,6 +272,7 @@ func TestBulkIndexerReachesASteadyState(t *testing.T) {
 				Pools:      map[string]fakePoolConfig{poolNameWrite: {Type: fakePoolFixed, Size: threads, Queue: queue}},
 				Indices:    map[string]int{"idx": tt.shards},
 				Fixed:      time.Millisecond, PerByte: time.Second / (10 << 20), Jitter: time.Millisecond,
+				WireDelay: tt.wire,
 			})
 			client := cluster.client(t, 50*time.Millisecond)
 
@@ -315,6 +320,8 @@ func TestBulkIndexerReachesASteadyState(t *testing.T) {
 					100*float64(busy)/float64(elapsed)/float64(nodes*threads),
 					rejects, peakQueue, peakOut, waitPerReq.Round(time.Microsecond),
 					p50.Round(time.Millisecond), p99.Round(time.Millisecond), acked)
+
+				require.Zero(t, rejects, "a settled client is refused nothing")
 			}
 
 			n := added()
