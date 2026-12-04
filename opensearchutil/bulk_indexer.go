@@ -469,20 +469,23 @@ type BulkIndexerStats struct {
 	// healthy says MaxMemoryBytes is too small for the workload; one that grows while
 	// requests stall says the limit is doing its job.
 	BlockedAddDuration time.Duration
-	// NumNodeBlockedAdds counts the Add calls that waited for their node's hold window
-	// to admit them, a part of NumBlockedAdds, and NodeBlockedAddDuration the time
-	// they waited, a part of BlockedAddDuration (COUNTER, calls and time.Duration).
-	// The rest waited for MaxMemoryBytes. Waits that are mostly for a node say the
-	// bulk client is taking documents for it as fast as it drains them, as it should
+	// NumNodeBlockedAdds counts the Add calls that waited for their node's hold
+	// window to admit them (COUNTER, calls). It is a part of NumBlockedAdds; the
+	// rest waited for MaxMemoryBytes. Waits that are mostly for a node say the bulk
+	// client is taking documents for it as fast as it drains them, as it should
 	// once it has caught up; see BulkTargetStats.HoldWindow.
-	NumNodeBlockedAdds     uint64
+	NumNodeBlockedAdds uint64
+	// NodeBlockedAddDuration is the total time the Add calls in NumNodeBlockedAdds
+	// waited (COUNTER, as a time.Duration). It is a part of BlockedAddDuration.
 	NodeBlockedAddDuration time.Duration
 	// SojournNanos is the total time sealed buffers waited in the bulk client, from
-	// being sealed to being sent, and MaxSojournNanos the longest (COUNTER and
-	// nanoseconds, never decreasing). Divided by NumRequests it is near the mean
-	// time a full buffer queues here before it is sent, the client's share of an
-	// item's latency that the cluster does not see.
-	SojournNanos, MaxSojournNanos uint64
+	// being sealed to being sent (COUNTER, nanoseconds). Divided by NumRequests it
+	// is near the mean time a full buffer queues here before it is sent: the
+	// client's share of an item's latency, which the cluster does not see.
+	SojournNanos uint64
+	// MaxSojournNanos is the longest a sealed buffer waited in the bulk client
+	// before it was sent (nanoseconds, never decreases).
+	MaxSojournNanos uint64
 
 	// NumRetries counts the items sent again after an error, indexed by the
 	// ErrorKind of the error that caused it (COUNTER, items). An item retried twice
@@ -912,12 +915,17 @@ type bulkIndexerStats struct {
 	requestBytes                                  atomic.Uint64
 	numPressureFlushes                            atomic.Uint64
 	numCloseFlushes                               atomic.Uint64
-	// sojournNanos and maxSojournNanos total and bound the time sealed buffers
-	// waited in the bulk client before they were sent.
-	sojournNanos, maxSojournNanos atomic.Uint64
-	// nodeBlockedAdds and nodeBlockedNanos count the Adds that waited for a node's
-	// hold window, and how long; they are also in the budget's blocked counts.
-	nodeBlockedAdds, nodeBlockedNanos atomic.Uint64
+	// sojournNanos totals the time sealed buffers waited in the bulk client before
+	// they were sent.
+	sojournNanos atomic.Uint64
+	// maxSojournNanos is the longest a sealed buffer waited before it was sent.
+	maxSojournNanos atomic.Uint64
+	// nodeBlockedAdds counts the Adds that waited for a node's hold window. They
+	// are also in the budget's blocked count.
+	nodeBlockedAdds atomic.Uint64
+	// nodeBlockedNanos totals the time the Adds in nodeBlockedAdds waited. It is
+	// also in the budget's blocked time.
+	nodeBlockedNanos atomic.Uint64
 	// inFlightRequests, queuedBuffers and blockedShards are gauges the scheduler
 	// keeps under its lock.
 	inFlightRequests, queuedBuffers, blockedShards atomic.Int64
@@ -2004,11 +2012,12 @@ type worker struct {
 	// node's rate from.
 	sent int64
 	busy time.Duration
-	// took totals the time the node reported it spent on the requests it answered
-	// with a bulk response, and tookBusy the time those requests took as the bulk
-	// client saw them; what took leaves out is time on the wire. See
-	// flushResult.serverShare.
-	took, tookBusy time.Duration
+	// took totals the time the node reported, in each bulk response's took, that
+	// it spent on the requests it answered.
+	took time.Duration
+	// tookBusy totals the latency, as the bulk client saw it, of the requests
+	// counted in took. What took leaves out of it is time on the wire.
+	tookBusy time.Duration
 }
 
 // observeResponse records what the response to a bulk request says about the

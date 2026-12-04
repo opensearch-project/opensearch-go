@@ -79,10 +79,11 @@ type buffer struct {
 
 	sealed     bool
 	dispatched bool
-	// sealedAt is when the buffer was sealed, and queued how long it then waited in
-	// the bulk client before it was sent, which the node's hold window reads.
+	// sealedAt is when the buffer was sealed.
 	sealedAt time.Time
-	queued   time.Duration
+	// queued is how long the buffer waited in the bulk client, from sealedAt to
+	// being sent. The node's hold window reads it as the buffer's sojourn.
+	queued time.Duration
 	// reductionsAtSend is the node's byte window's NumReductions when the buffer was
 	// sent, so that a rejection of a request sent before a reduction does not shrink
 	// the window again.
@@ -170,11 +171,13 @@ type nodeState struct {
 	node Node
 	// opens are the node's open buffers.
 	opens map[*buffer]struct{}
-	// held is everything held for the node, in open buffers, queued, and in
-	// requests out, and hold how much it may be; see holdWindow. room, when not nil,
-	// is closed when held falls, to wake the Adds waiting for the node to hold less.
+	// held is everything held for the node, in bytes: open buffers, sealed
+	// buffers waiting, and requests out.
 	held atomic.Int64
+	// hold is the congestion window on held; see holdWindow.
 	hold *holdWindow
+	// room, when not nil, is closed when held falls, to wake the Adds waiting for
+	// the node to hold less.
 	room chan struct{}
 	// queued counts the node's sealed buffers not yet sent, and inflight its
 	// requests out. flightBytes is the size of those requests, which windowBytes
@@ -183,10 +186,10 @@ type nodeState struct {
 	flightBytes      int64
 	// serverShare is the smoothed share of a request's time that it spends at the
 	// node, from the took of its responses: 1 when the wire costs nothing, and less
-	// the longer requests spend on it. shareKnown is set once a response has said.
-	// See nodeReqLimit.
+	// the longer requests spend on it. See nodeReqLimit.
 	serverShare float64
-	shareKnown  bool
+	// shareKnown is set once a response has given serverShare a value.
+	shareKnown bool
 	// bufferFrac and slowdown are smoothed readings of the node for the statistics:
 	// the size of its shards' buffers as a fraction of the most they get, and how much
 	// longer than expected the node takes for its requests. Guarded by the

@@ -73,28 +73,35 @@ type BulkTargetStats struct {
 	// reductions that keep coming say the bulk client is taking documents for the
 	// node faster than it drains them.
 	HoldReductions [numHoldReductions]uint64
-	// NumBlockedAdds counts the Add calls that waited for the node's hold window,
-	// and BlockedAddDuration the time they waited (COUNTER, calls and time.Duration).
-	// They are part of BulkIndexerStats.NumNodeBlockedAdds and its duration.
-	NumBlockedAdds     uint64
+	// NumBlockedAdds counts the Add calls that waited for the node's hold window
+	// (COUNTER, calls). It is a part of BulkIndexerStats.NumNodeBlockedAdds.
+	NumBlockedAdds uint64
+	// BlockedAddDuration is the total time the Add calls in NumBlockedAdds waited
+	// (COUNTER, as a time.Duration). It is a part of
+	// BulkIndexerStats.NodeBlockedAddDuration.
 	BlockedAddDuration time.Duration
 	// NumRequests counts the buffers sent to the node (COUNTER, requests). Retries
 	// of a buffer are not counted again.
 	NumRequests uint64
 	// SojournNanos is the total time the node's buffers waited in the bulk client,
-	// from being sealed to being sent, and MaxSojournNanos the longest (COUNTER and
-	// nanoseconds, never decreasing). Divided by NumRequests it is the mean time a
-	// full buffer queues here: the client side of the node's latency.
-	SojournNanos, MaxSojournNanos uint64
+	// from being sealed to being sent (COUNTER, nanoseconds). Divided by
+	// NumRequests it is the mean time a full buffer queues here: the client side of
+	// the node's latency.
+	SojournNanos uint64
+	// MaxSojournNanos is the longest one of the node's buffers waited in the bulk
+	// client before it was sent (nanoseconds, never decreases).
+	MaxSojournNanos uint64
 
 	// RequestLimit is the most requests the node may have out at once, 0 for no
-	// limit (GAUGE, requests): two at the node for each thread of its write pool,
-	// over ServerShare. ServerShare is the share of a request's time it spends at
-	// the node, from the took of its responses, 1 when the wire costs nothing and 0
-	// until a response has said (GAUGE, ratio). WriteThreads is the node's write
-	// pool size as it reports it, 0 until it does (GAUGE, threads).
+	// limit (GAUGE, requests): two at the node for each of its WriteThreads, over
+	// ServerShare.
 	RequestLimit uint64
-	ServerShare  float64
+	// ServerShare is the share of a request's time it spends at the node, from the
+	// took of its responses (GAUGE, ratio). It is 1 when the wire costs nothing,
+	// and 0 until a response has said.
+	ServerShare float64
+	// WriteThreads is the size of the node's write thread pool as the node reports
+	// it, 0 until it does (GAUGE, threads).
 	WriteThreads uint64
 	// WindowBytes is the node's byte window, the most the bulk client will have out
 	// to it, in bytes, which Window gives as a fraction of its ceiling (GAUGE,
@@ -120,15 +127,20 @@ type BulkTargetStats struct {
 // the scheduler changes the field, and loaded without it.
 type nodeAtomicStats struct {
 	inflight, queued, flightBytes atomic.Int64
-	holdWindow, windowBytes       atomic.Int64
-	requestLimit, writeThreads    atomic.Int64
-	serverShare                   atomic.Uint64
 	rejections                    atomic.Uint64
 	window, bufferSize, slowdown  atomic.Uint64
-	holdReductions                [numHoldReductions]atomic.Uint64
-	blockedAdds, blockedNanos     atomic.Uint64
-	sojournNanos, maxSojournNanos atomic.Uint64
-	requests                      atomic.Uint64
+
+	holdWindow      atomic.Int64
+	holdReductions  [numHoldReductions]atomic.Uint64
+	windowBytes     atomic.Int64
+	requestLimit    atomic.Int64
+	writeThreads    atomic.Int64
+	serverShare     atomic.Uint64
+	blockedAdds     atomic.Uint64
+	blockedNanos    atomic.Uint64
+	requests        atomic.Uint64
+	sojournNanos    atomic.Uint64
+	maxSojournNanos atomic.Uint64
 }
 
 // storeStats copies the node's fields into its atomic statistics. It must be

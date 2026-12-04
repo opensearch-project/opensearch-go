@@ -42,14 +42,21 @@ import "time"
 // its node hold; see scheduler.nodeAdmits. It is not safe for concurrent use; the
 // scheduler's lock guards it.
 type holdWindow struct {
-	cwnd, minCwnd, maxCwnd int64
+	// cwnd is the congestion window: the most bytes the bulk client may hold for
+	// the node.
+	cwnd int64
+	// minCwnd is the least cwnd is reduced to, two of mss.
+	minCwnd int64
+	// maxCwnd is the most cwnd grows to, MaxMemoryBytes.
+	maxCwnd int64
 	// mss is a full buffer, the most one request carries.
 	mss int64
 	// bytesAcked counts the bytes accepted towards the next mss of growth.
 	bytesAcked int64
-	// acked is every byte the node has accepted, and recover what acked must reach
-	// before the window is reduced again.
-	acked, recover int64
+	// acked is every byte the node has accepted.
+	acked int64
+	// recover is what acked must reach before the window is reduced again.
+	recover int64
 	// srtt is the smoothed time a request to the node takes; 0 until a request has
 	// been answered.
 	srtt time.Duration
