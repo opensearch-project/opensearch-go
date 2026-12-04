@@ -2994,7 +2994,8 @@ func (tr *Transport) DefaultHealthCheck(ctx context.Context, conn *Connection, u
 	switch {
 	case conn.clusterHealthPending():
 		// Never probed -- launch async probe
-		go tr.probeClusterHealthLocal(ctx, conn, u, applyModifier)
+		//nolint:contextcheck // probe outlives this health check; see probeClusterHealthLocal
+		go tr.probeClusterHealthLocal(tr.ctx, conn, u, applyModifier)
 
 	case conn.clusterHealthUnavailable() && tr.maxRetryClusterHealth > 0:
 		// Previously unavailable (401/403 from cluster:monitor/health permission check) --
@@ -3013,7 +3014,8 @@ func (tr *Transport) DefaultHealthCheck(ctx context.Context, conn *Connection, u
 				(rand.Float64()*2-1)*tr.healthCheckJitter*float64(tr.maxRetryClusterHealth),
 			)
 			if elapsed > jitteredInterval {
-				go tr.probeClusterHealthLocal(ctx, conn, u, applyModifier)
+				//nolint:contextcheck // probe outlives this health check; see probeClusterHealthLocal
+				go tr.probeClusterHealthLocal(tr.ctx, conn, u, applyModifier)
 			}
 		}
 	}
@@ -3358,6 +3360,11 @@ func (tr *Transport) clusterHealthCheck(
 // probeClusterHealthLocal asynchronously probes whether /_cluster/health?local=true is accessible
 // on the given connection. This is called via `go` after a successful baseline health check
 // and does NOT block the critical path -- the connection is already ready and serving traffic.
+//
+// The probe outlives the health check that launches it, so callers pass the transport's
+// context rather than the health check's: seed startup cancels the health-check context as
+// soon as the first seed is ready. Values carried on the health check's context therefore do
+// not reach the probe request. HealthCheckTimeout bounds the probe request.
 //
 // The probe detects whether the node's credentials have the cluster:monitor/health privilege
 // required by the OpenSearch Security plugin. The result determines which endpoint subsequent

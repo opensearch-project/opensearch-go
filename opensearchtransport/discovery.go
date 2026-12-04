@@ -822,7 +822,7 @@ func (tr *Transport) updateConnectionPool(
 	// when it was never proven reachable; until then the pool serves nothing and
 	// every request goes through the seed fallback.
 	if pool, ok := newConnectionPool.(*singleServerPool); ok {
-		tr.probeUnprovenConnection(ctx, pool.connection)
+		tr.probeUnprovenConnection(pool.connection)
 	}
 
 	// Schedule RTT probes for reused connections that have no RTT measurements.
@@ -989,7 +989,10 @@ func (tr *Transport) findConnectionByURL(pool ConnectionPool, url string) *Conne
 // probeUnprovenConnection health-checks conn in the background when it is
 // neither a seed nor proven reachable, one check at a time. A check that
 // succeeds marks it lcViable, after which a pool may serve it.
-func (tr *Transport) probeUnprovenConnection(ctx context.Context, conn *Connection) {
+//
+// The check outlives the discovery that starts it, so it runs on the
+// transport's context: Close stops it, the caller's context does not.
+func (tr *Transport) probeUnprovenConnection(conn *Connection) {
 	if conn == nil || conn.availableForRouting() {
 		return
 	}
@@ -1011,7 +1014,7 @@ func (tr *Transport) probeUnprovenConnection(ctx context.Context, conn *Connecti
 			conn.mu.Unlock()
 		}()
 
-		if !tr.healthCheckWithRetries(ctx, conn, tr.discoveryHealthCheckRetries) {
+		if !tr.healthCheckWithRetries(tr.ctx, conn, tr.discoveryHealthCheckRetries) {
 			Debug().Str("conn", conn.URLString).Msg("probeUnprovenConnection: node not reachable; requests stay on the seed fallback")
 		}
 	}()

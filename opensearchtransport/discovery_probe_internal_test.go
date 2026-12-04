@@ -9,7 +9,10 @@
 package opensearchtransport
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"sync/atomic"
 	"testing"
@@ -77,6 +80,7 @@ func TestProbeUnprovenConnection(t *testing.T) {
 
 			var requests atomic.Int64
 			tr := &Transport{
+				ctx:                         t.Context(),
 				healthCheckTimeout:          100 * time.Millisecond,
 				discoveryHealthCheckRetries: 2,
 				transport: mockhttp.NewRoundTripFunc(t, func(*http.Request) (*http.Response, error) {
@@ -92,7 +96,7 @@ func TestProbeUnprovenConnection(t *testing.T) {
 			require.NoError(t, err)
 			conn := tt.conn(u)
 
-			tr.probeUnprovenConnection(t.Context(), conn)
+			tr.probeUnprovenConnection(conn)
 
 			// The probe's goroutine is done once it has cleared the running check.
 			if tt.wantProbed {
@@ -112,7 +116,7 @@ func TestProbeUnprovenConnection(t *testing.T) {
 	t.Run("nil connection is ignored", func(t *testing.T) {
 		t.Parallel()
 
-		(&Transport{}).probeUnprovenConnection(t.Context(), nil)
+		(&Transport{}).probeUnprovenConnection(nil)
 	})
 }
 
@@ -122,4 +126,95 @@ func unprovenConnection(u *url.URL) *Connection {
 	conn := &Connection{URL: u, URLString: u.String()}
 	conn.setLifecycleBit(lcActive)
 	return conn
+}
+
+// TestDiscoverNodesProbeOutlivesCallerContext checks that the background check of
+// a singleServerPool's discovered node runs on the transport's context: canceling
+// the context passed to DiscoverNodes after it returns does not stop the check,
+// so a node that fails its first check still becomes routable once it answers.
+func TestDiscoverNodesProbeOutlivesCallerContext(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		cancelCaller bool
+	}{
+		{name: "caller context kept"},
+		{name: "caller context canceled after DiscoverNodes returns", cancelCaller: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var nodeUp atomic.Bool
+			var nodeChecks atomic.Int64
+			node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				nodeChecks.Add(1)
+				if !nodeUp.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(validOpenSearchRootResponse()))
+			}))
+			t.Cleanup(node.Close)
+
+			// The seed reports a single node at another address, as a load
+			// balancer in front of one node would.
+			nodesBody := fmt.Sprintf(`{"_nodes":{"total":1,"successful":1,"failed":0},"cluster_name":"c",`+
+				`"nodes":{"n1":{"name":"n1","host":"127.0.0.1","ip":"127.0.0.1","roles":["data"],"http":{"publish_address":%q}}}}`,
+				node.Listener.Addr().String())
+			seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/":
+					_, _ = w.Write([]byte(validOpenSearchRootResponse()))
+				case "/_nodes/http":
+					_, _ = w.Write([]byte(nodesBody))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(seed.Close)
+
+			seedURL, err := url.Parse(seed.URL)
+			require.NoError(t, err)
+			tr, err := New(Config{
+				URLs:                        []*url.URL{seedURL},
+				DiscoverNodesInterval:       -1, // no periodic discovery to start a fresh check
+				HealthCheckTimeout:          time.Second,
+				DiscoveryHealthCheckRetries: 5,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, tr.Close()) })
+
+			callerCtx, cancelCaller := context.WithCancel(t.Context())
+			t.Cleanup(cancelCaller)
+			require.NoError(t, tr.DiscoverNodes(callerCtx))
+
+			tr.mu.RLock()
+			pool, ok := tr.mu.connectionPool.(*singleServerPool)
+			tr.mu.RUnlock()
+			require.True(t, ok, "discovering one node must leave a singleServerPool")
+			conn := pool.connection
+			require.Equal(t, node.Listener.Addr().String(), conn.URL.Host)
+
+			// The first check has failed and the probe is waiting to retry.
+			require.Eventually(t, func() bool { return nodeChecks.Load() >= 1 }, 5*time.Second, 10*time.Millisecond)
+			require.False(t, conn.availableForRouting())
+
+			if tt.cancelCaller {
+				cancelCaller()
+			}
+			nodeUp.Store(true)
+
+			require.Eventually(t, conn.availableForRouting, 5*time.Second, 10*time.Millisecond,
+				"discovered node must become routable once it answers")
+		})
+	}
 }

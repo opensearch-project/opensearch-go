@@ -65,6 +65,7 @@ func TestHealthCheckWithRetries(t *testing.T) {
 		t.Parallel()
 
 		c := &Transport{
+			ctx:                t.Context(),
 			healthCheckTimeout: 100 * time.Millisecond,
 			healthCheckJitter:  0,
 			transport: mockhttp.NewRoundTripFunc(t, func(req *http.Request) (*http.Response, error) {
@@ -81,6 +82,7 @@ func TestHealthCheckWithRetries(t *testing.T) {
 		t.Parallel()
 
 		c := &Transport{
+			ctx:                t.Context(),
 			healthCheckTimeout: 10 * time.Millisecond,
 			healthCheckJitter:  0,
 			transport: mockhttp.NewRoundTripFunc(t, func(req *http.Request) (*http.Response, error) {
