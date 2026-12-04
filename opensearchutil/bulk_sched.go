@@ -289,7 +289,7 @@ type scheduler struct {
 	// GetTargetStats to read without the lock.
 	nodeList atomic.Pointer[[]*nodeState]
 
-	// work is the workspace publishLoad reuses.
+	// work is the workspace publishLoad and pump reuse.
 	work loadWork
 	// maxRequest is the largest request the nodes have been found to accept, learned
 	// from a 413, or 0 while none has refused one. Never raised: it is a setting of
@@ -308,6 +308,12 @@ type scheduler struct {
 	draining map[string]chan struct{}
 	// sealedPending counts buffers that are sealed and not complete.
 	sealedPending int
+	// inflight counts the requests out to every node, which NumWorkers caps.
+	inflight int
+	// routerNodes is how many nodes the router last listed for writes, which
+	// tells hasWorker whether there are other nodes to leave a request for, before
+	// the bulk client has sent to them and after one has left the cluster.
+	routerNodes int
 	// sink is the node unrouted documents are being filled into.
 	sink *nodeState
 	pass uint64
@@ -350,6 +356,7 @@ func (s *scheduler) nodeFor(node Node) *nodeState {
 	s.nodes[node.Name] = ns
 	ns.storeStats()
 	s.addNode(ns)
+	s.countRouterNodes()
 
 	return ns
 }
@@ -629,11 +636,43 @@ func (s *scheduler) seal(b *buffer, trigger flushTrigger, ctx context.Context) {
 }
 
 // nodeHasRoom reports whether the node can take one more request of size bytes now:
-// it has fewer requests out than nodeReqLimit, and its byte window has room for
-// them. pump sends a buffer only when it holds, and sealFullest seals one early
-// only when it holds, so that a buffer sealed for memory goes out at once.
+// NumWorkers leaves room for it (see hasWorker), it has fewer requests out than
+// nodeReqLimit, and its byte window has room for them. pump sends a buffer only
+// when it holds, and sealFullest seals one early only when it holds, so that a
+// buffer sealed for memory goes out at once.
 func (s *scheduler) nodeHasRoom(ns *nodeState, bytes int64) bool {
-	return ns.inflight < s.nodeReqLimit() && ns.windowBytes.CanWrite(ns.flightBytes, bytes)
+	return s.hasWorker(ns) && ns.inflight < s.nodeReqLimit() && ns.windowBytes.CanWrite(ns.flightBytes, bytes)
+}
+
+// hasWorker reports whether NumWorkers leaves room for one more request to ns.
+// NumWorkers caps the requests out to every node together, and while the bulk
+// client knows more than one node, no one node may take all of them: one slot is
+// always left to the others, so a node that stops answering does not stop them.
+// Without NumWorkers there is no cap across nodes.
+func (s *scheduler) hasWorker(ns *nodeState) bool {
+	limit := s.bi.config.NumWorkers
+	if limit <= 0 {
+		return true
+	}
+	if s.inflight >= limit {
+		return false
+	}
+
+	nodes := s.routerNodes
+	if nodes == 0 {
+		// A router that lists no nodes for writes still places documents on them.
+		nodes = len(s.nodes)
+	}
+
+	return nodes < 2 || limit < 2 || ns.inflight < limit-1
+}
+
+// countRouterNodes records how many nodes the router lists for writes. It runs
+// when a node is first seen and on every periodic flush, which is often enough for
+// a count that changes only as the cluster does. It must be called with the lock
+// held.
+func (s *scheduler) countRouterNodes() {
+	s.routerNodes = len(s.bi.router.WriteNodes())
 }
 
 // sealFullest seals the fullest open buffer that can go out at once: its shard has
@@ -683,53 +722,122 @@ func (s *scheduler) sealAllOpen(trigger flushTrigger, ctx context.Context) {
 // pump sends every sealed buffer that may go: those whose node has room and whose
 // shard has no request out. A buffer that has to wait does not hold up the ones
 // behind it, except for later buffers of its own shard, which must not overtake it.
+//
+// With NumWorkers set the requests it allows are handed out a round at a time:
+// each round takes the oldest buffer that may go for each node, and sends them
+// the node with the fewest requests out first. When NumWorkers is short of what
+// the queue could use, the nodes share it instead of the first buffers sealed
+// taking it all.
 func (s *scheduler) pump() {
 	if s.stopped || len(s.sealed) == 0 {
 		return
 	}
 
-	s.pass++
-	remaining := s.sealed[:0]
+	if s.bi.config.NumWorkers <= 0 {
+		s.pass++
+		remaining := s.sealed[:0]
+		for _, b := range s.sealed {
+			if !s.mayGo(b) {
+				remaining = append(remaining, b)
 
-	for _, b := range s.sealed {
-		ss, ns := b.shard, b.node
-
-		if ss.skipped == s.pass || (ss.ordered && ss.inflight > 0) || !s.nodeHasRoom(ns, b.bytes) {
-			ss.skipped = s.pass
-			remaining = append(remaining, b)
-
-			continue
+				continue
+			}
+			s.dispatch(b)
 		}
+		clear(s.sealed[len(remaining):])
+		s.sealed = remaining
+		s.trackQueued()
 
-		// Waiting for an earlier buffer does not hold up the buffers behind it,
-		// which do not share its documents unless they follow it in turn.
-		if !b.ready() {
-			remaining = append(remaining, b)
-
-			continue
-		}
-		b.follows, b.costs = nil, nil
-
-		blockedBefore := ss.hasBlockedReqs()
-		ns.queued--
-		ns.inflight++
-		ns.flightBytes += b.bytes
-		ns.storeStats()
-		b.reductionsAtSend = ns.windowBytes.NumReductions()
-		ss.inflight++
-		b.dispatched = true
-		b.dest = ns.node
-		s.bi.flushingBytes.Add(b.held)
-		s.bi.stats.inFlightRequests.Add(1)
-		s.trackBlocked(ss, blockedBefore)
-
-		s.bi.wg.Add(1)
-		go s.bi.run(b)
+		return
 	}
 
-	clear(s.sealed[len(remaining):])
-	s.sealed = remaining
+	for s.pumpRound() {
+	}
 	s.trackQueued()
+}
+
+// mayGo reports whether sealed buffer b may be sent now, in pass s.pass: its shard
+// has no request out and no earlier buffer passed over in this pass, its node has
+// room, and it follows no buffer that has not finished. A buffer passed over for its
+// shard or its node marks the shard, so that the shard's later buffers keep their
+// place behind it. It must be called with the lock held.
+func (s *scheduler) mayGo(b *buffer) bool {
+	ss := b.shard
+	if ss.skipped == s.pass || (ss.ordered && ss.inflight > 0) || !s.nodeHasRoom(b.node, b.bytes) {
+		ss.skipped = s.pass
+
+		return false
+	}
+
+	// Waiting for an earlier buffer does not hold up the buffers behind it,
+	// which do not share its documents unless they follow it in turn.
+	return b.ready()
+}
+
+// pumpRound sends at most one buffer to each node, the oldest that may go, the
+// nodes with the fewest requests out first, and reports whether it sent any. It
+// must be called with the lock held.
+func (s *scheduler) pumpRound() bool {
+	s.pass++
+
+	picks := s.work.picks[:0]
+	for _, b := range s.sealed {
+		if !s.mayGo(b) {
+			continue
+		}
+		// A shard's later buffers keep their place behind this one, whether it is
+		// sent this round or not: one picked is not out yet, and a shard that moved
+		// can have buffers queued for two nodes.
+		b.shard.skipped = s.pass
+		if slices.ContainsFunc(picks, func(p *buffer) bool { return p.node == b.node }) {
+			// The node has its buffer for this round.
+			continue
+		}
+		picks = append(picks, b)
+	}
+
+	slices.SortStableFunc(picks, func(a, b *buffer) int { return a.node.inflight - b.node.inflight })
+
+	sent := false
+	for _, b := range picks {
+		if !s.nodeHasRoom(b.node, b.bytes) {
+			continue
+		}
+		s.dispatch(b)
+		sent = true
+	}
+	clear(picks)
+	s.work.picks = picks[:0]
+
+	if sent {
+		s.sealed = slices.DeleteFunc(s.sealed, func(b *buffer) bool { return b.dispatched })
+	}
+
+	return sent
+}
+
+// dispatch sends a sealed buffer. It must be called with the lock held.
+func (s *scheduler) dispatch(b *buffer) {
+	ss, ns := b.shard, b.node
+
+	b.follows, b.costs = nil, nil
+
+	blockedBefore := ss.hasBlockedReqs()
+	ns.queued--
+	ns.inflight++
+	s.inflight++
+	ns.flightBytes += b.bytes
+	ns.storeStats()
+	b.reductionsAtSend = ns.windowBytes.NumReductions()
+	ss.inflight++
+	b.dispatched = true
+	b.dest = ns.node
+	s.bi.flushingBytes.Add(b.held)
+	s.bi.stats.inFlightRequests.Add(1)
+	s.trackBlocked(ss, blockedBefore)
+
+	s.bi.wg.Add(1)
+	go s.bi.run(b)
 }
 
 // complete records that a buffer's request has finished, gives back its memory,
@@ -812,7 +920,13 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 		}
 	}
 	b.err = err
-	reportToOnError := err != nil && b.waiters == 0
+	reportToOnError := err != nil && b.waiters == 0 && s.bi.config.OnUnhandledError != nil
+	// The request's worker is free once its callbacks have run, as NumWorkers
+	// promises: with 1, callbacks run one at a time. OnUnhandledError runs after the
+	// lock is let go, so a request that reports to it frees its worker after it.
+	if !reportToOnError {
+		s.inflight--
+	}
 
 	s.bi.flushingBytes.Add(-b.held)
 	s.bi.budget.release(ss.key, b.held)
@@ -839,8 +953,16 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 	s.bi.putItems(b.items)
 	b.items = nil
 
-	if reportToOnError && s.bi.config.OnUnhandledError != nil {
+	if reportToOnError {
 		s.bi.config.OnUnhandledError(b.ctx, err)
+
+		s.Lock()
+		s.inflight--
+		s.pump()
+		if s.bi.budget.waiting() > 0 {
+			s.sealFullest(flushPressure)
+		}
+		s.Unlock()
 	}
 }
 
@@ -1081,10 +1203,12 @@ func (s *scheduler) publishLoad(result flushResult) {
 	st.slowdown.store(summarize(w.slow, w.weight, w.tmp))
 }
 
-// loadWork is the workspace publishLoad reuses, so that it allocates nothing once it
-// has seen every node.
+// loadWork is the workspace publishLoad and pump reuse, so that they allocate
+// nothing once they have seen every node.
 type loadWork struct {
 	window, buffer, slow, weight, tmp []float64
+	// picks are the buffers a round of pump sends.
+	picks []*buffer
 }
 
 // capRequests learns from a request of refused bytes that a node refused for its size

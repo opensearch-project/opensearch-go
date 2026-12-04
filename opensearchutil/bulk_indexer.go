@@ -232,12 +232,15 @@ type BulkIndexer interface {
 type BulkIndexerConfig struct {
 	// NumWorkers caps the number of bulk requests the bulk client may have outstanding
 	// at once, across all nodes, and to any one node. The default, 0, sets no cap
-	// across nodes and caps each node at GOMAXPROCS. Beyond that a shard has one
-	// request out at a time, and a 429 from a node shrinks the bytes the bulk client may
-	// have out to it; see Sizing. The write pool window the transport tracks for a
-	// node chooses where documents that belong to no shard go, and caps nothing. A
-	// cap of 1 sends one request at a time, and runs callbacks on one goroutine at
-	// a time.
+	// across nodes and caps each node at GOMAXPROCS. While the cluster has more than
+	// one node, one node may have at most NumWorkers-1 of them, so that a node that
+	// stops answering leaves a request for the others, and when the cap is short of
+	// what is queued, the nodes are given requests in turn, the node with the fewest
+	// out first. Beyond that a shard has one request out at a time, and a 429 from a
+	// node shrinks the bytes the bulk client may have out to it; see Sizing. The write
+	// pool window the transport tracks for a node chooses where documents that belong
+	// to no shard go, and caps nothing. A cap of 1 sends one request at a time, and
+	// runs callbacks on one goroutine at a time.
 	NumWorkers int
 
 	// FlushBytes is the largest buffer the bulk client keeps for a shard, and so the
@@ -790,9 +793,6 @@ type bulkClient struct {
 	// starts from.
 	sizing resolvedSizing
 	window sched.WindowConfig
-	// slots, when the config caps NumWorkers, holds a token for each request that
-	// is out.
-	slots chan struct{}
 	// itemPool recycles the slices that carry a buffer's items to the request that
 	// sends them, and workerPool the state a request is sent with.
 	itemPool, workerPool sync.Pool
@@ -1840,10 +1840,6 @@ func (bi *bulkClient) init(ctx context.Context) {
 		bi.budget.onUnblock = bi.config.OnAddBlocked
 	}
 
-	if bi.config.NumWorkers > 0 {
-		bi.slots = make(chan struct{}, bi.config.NumWorkers)
-	}
-
 	wideOpen := JobTargetStats{Min: 1, Median: 1, Mean: 1, Max: 1}
 	bi.stats.nodeWindow.store(wideOpen)
 	initial := bi.sizing.start() / bi.sizing.max
@@ -1882,6 +1878,7 @@ func (bi *bulkClient) init(ctx context.Context) {
 					Msg("BulkIndexer: auto-flushing shard buffers")
 
 				bi.sched.Lock()
+				bi.sched.countRouterNodes()
 				bi.sched.sealAllOpen(flushInterval, ctx)
 				bi.sched.Unlock()
 
@@ -1916,11 +1913,6 @@ func (bi *bulkClient) putItems(items []BulkIndexerItem) {
 // NumWorkers.
 func (bi *bulkClient) run(b *buffer) {
 	defer bi.wg.Done()
-
-	if bi.slots != nil {
-		bi.slots <- struct{}{}
-		defer func() { <-bi.slots }()
-	}
 
 	w := bi.workerPool.Get().(*worker)
 	w.sendBuffer(b)

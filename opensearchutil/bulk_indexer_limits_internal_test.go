@@ -260,3 +260,134 @@ func TestBulkIndexerForgetsIdleShards(t *testing.T) {
 	require.Equal(t, 2, count(), "the old index's shards are forgotten and the new one's, in use, are not")
 	require.NoError(t, bi.Close(t.Context()))
 }
+
+// addOnNode adds n documents of index whose shards live on node, each on a shard
+// of its own, so that no two of them wait for each other's request.
+func addOnNode(t *testing.T, bi BulkIndexer, cluster *fakeCluster, index, node string, n int) {
+	t.Helper()
+
+	for i, id := range idsOnNode(t, cluster, index, node, n) {
+		addDoc(t, bi, index, id, i)
+	}
+}
+
+// sentTo is how many of the server's requests went to node.
+func sentTo(server *fakeServer, node string) int {
+	n := 0
+	for _, r := range server.requests() {
+		if r.node == node {
+			n++
+		}
+	}
+
+	return n
+}
+
+// TestBulkIndexerSlowNodeLeavesWorkersForTheOthers: NumWorkers caps the requests
+// out across every node. A request is counted against it only once it is sent, and
+// one node never takes every request NumWorkers allows while another has work, so
+// a node that stops answering does not stop the others. A buffer that waits for a
+// request slot stays queued, and is not counted as out.
+func TestBulkIndexerSlowNodeLeavesWorkersForTheOthers(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster(map[string]ShardMap{"idx": DefaultShardMap(16)}, "n0", "n1")
+	server := newFakeServer(cluster)
+	hold := make(chan struct{})
+	server.advance = func(req sentRequest) {
+		if req.node == "n0" {
+			<-hold
+		}
+	}
+
+	cfg := fixedBatches(docBytes("idx", "n0-0000", 1), 1)
+	cfg.NumWorkers = 4
+	bi := newBulkClient(t, server, cfg)
+
+	addOnNode(t, bi, cluster, "idx", "n0", 6)
+	require.Eventually(t, func() bool { return sentTo(server, "n0") == 3 }, 10*time.Second, time.Millisecond,
+		"n0 takes all but one of the requests NumWorkers allows")
+	require.Equal(t, uint64(3), bi.Stats().InFlightRequests)
+	require.Equal(t, uint64(3), bi.Stats().QueuedBuffers, "what waits for a slot is queued, not out")
+
+	addOnNode(t, bi, cluster, "idx", "n1", 4)
+	require.Eventually(t, func() bool { return sentTo(server, "n1") == 4 }, 10*time.Second, time.Millisecond,
+		"n1 is served through the slot n0 cannot take, while n0 does not answer")
+	require.Equal(t, 3, sentTo(server, "n0"))
+
+	close(hold)
+	require.NoError(t, bi.Close(t.Context()))
+	require.Len(t, server.requests(), 10)
+}
+
+// TestBulkIndexerNodesShareNumWorkers: when NumWorkers is short of what is queued,
+// the nodes are given requests in turn, the one with the fewest out first, and not
+// in the order their buffers were sealed.
+func TestBulkIndexerNodesShareNumWorkers(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster(map[string]ShardMap{"idx": DefaultShardMap(16)}, "n0", "n1")
+	server := newFakeServer(cluster)
+	server.gate = make(chan struct{})
+	server.entered = make(chan string, 16)
+
+	cfg := fixedBatches(docBytes("idx", "n0-0000", 1), 1)
+	cfg.NumWorkers = 4
+	bi := newBulkClient(t, server, cfg)
+	indexer := bi.(*bulkClient)
+
+	n0, n1 := idsOnNode(t, cluster, "idx", "n0", 5), idsOnNode(t, cluster, "idx", "n1", 5)
+
+	// One request to each node takes two of the four slots.
+	addDoc(t, bi, "idx", n0[0], 0)
+	addDoc(t, bi, "idx", n1[0], 0)
+	receive(t, server.entered)
+	receive(t, server.entered)
+
+	// Every buffer for n0 is sealed before any for n1, and they are queued
+	// together.
+	indexer.sched.Lock()
+	indexer.sched.stopped = true
+	indexer.sched.Unlock()
+	for i, id := range n0[1:] {
+		addDoc(t, bi, "idx", id, i+1)
+	}
+	for i, id := range n1[1:] {
+		addDoc(t, bi, "idx", id, i+1)
+	}
+	indexer.sched.Lock()
+	indexer.sched.stopped = false
+	indexer.sched.pump()
+	indexer.sched.Unlock()
+
+	receive(t, server.entered)
+	receive(t, server.entered)
+	require.Equal(t, 2, sentTo(server, "n0"))
+	require.Equal(t, 2, sentTo(server, "n1"), "n1 is given its turn although n0's buffers were sealed first")
+
+	close(server.gate)
+	require.NoError(t, bi.Close(t.Context()))
+	require.Len(t, server.requests(), 10)
+}
+
+// idsOnNode returns n ids of documents of index whose shards live on node, each
+// on a shard of its own.
+func idsOnNode(t *testing.T, cluster *fakeCluster, index, node string, n int) []string {
+	t.Helper()
+
+	ids := make([]string, 0, n)
+	seen := map[int]bool{}
+	for i := 0; len(ids) < n; i++ {
+		require.Less(t, i, 100_000, "the index has fewer than %d shards on %s", n, node)
+		id := fmt.Sprintf("%s-%04d", node, i)
+		target, ok := lookupOne(cluster, index, id)
+		require.True(t, ok)
+		if target.Node.Name != node || seen[target.Shard] {
+			continue
+		}
+		seen[target.Shard] = true
+		ids = append(ids, id)
+	}
+
+	return ids
+}
