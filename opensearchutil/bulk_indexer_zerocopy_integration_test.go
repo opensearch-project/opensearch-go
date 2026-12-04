@@ -73,16 +73,15 @@ func TestBulkIndexerZeroCopy_Integration(t *testing.T) {
 			require.NoError(t, biErr)
 
 			docs := make([][]byte, numDocs)
-			var released, failed atomic.Int64
+			var released atomic.Int64
+			var failures bulkFailures
 			for i := range docs {
 				docs[i] = fmt.Appendf(nil, `{"seq":%d,"pad":"%s"}`, i, strings.Repeat(string(rune('a'+i%26)), docBytes))
 
 				require.NoError(t, opensearchutil.AddZeroCopy(ctx, bi, opensearchutil.BulkIndexerZeroCopyItem{
 					BulkIndexerItem: opensearchutil.BulkIndexerItem{
 						Index: index, Action: "index", DocumentID: "doc-" + strconv.Itoa(i),
-						OnError: func(context.Context, opensearchutil.BulkIndexerItem, *opensearchutil.BulkError) {
-							failed.Add(1)
-						},
+						OnError: failures.record,
 					},
 					Data:    docs[i],
 					Release: func([]byte) { released.Add(1) },
@@ -91,9 +90,9 @@ func TestBulkIndexerZeroCopy_Integration(t *testing.T) {
 			require.NoError(t, bi.Close(ctx))
 
 			stats := bi.Stats()
-			require.EqualValues(t, numDocs, stats.NumIndexed)
-			require.Zero(t, stats.NumFailed)
-			require.Zero(t, failed.Load())
+			require.Zero(t, failures.Count(), failures.String())
+			require.Zero(t, stats.NumFailed, failures.String())
+			require.EqualValues(t, numDocs, stats.NumIndexed, failures.String())
 			require.EqualValues(t, numDocs, released.Load(), "every document is given back once")
 
 			// What the server holds is what was lent.
