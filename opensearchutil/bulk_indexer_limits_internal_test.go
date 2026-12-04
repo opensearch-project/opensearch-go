@@ -261,13 +261,13 @@ func TestBulkIndexerForgetsIdleShards(t *testing.T) {
 	require.NoError(t, bi.Close(t.Context()))
 }
 
-// addOnNode adds n documents of index whose shards live on node, each on a shard
-// of its own, so that no two of them wait for each other's request.
-func addOnNode(t *testing.T, bi BulkIndexer, cluster *fakeCluster, index, node string, n int) {
+// addOnNode adds n documents of index "idx" whose shards live on node, each on a
+// shard of its own, so that no two of them wait for each other's request.
+func addOnNode(t *testing.T, bi BulkIndexer, cluster *fakeCluster, node string, n int) {
 	t.Helper()
 
-	for i, id := range idsOnNode(t, cluster, index, node, n) {
-		addDoc(t, bi, index, id, i)
+	for i, id := range idsOnNode(t, cluster, "idx", node, n) {
+		addDoc(t, bi, "idx", id, i)
 	}
 }
 
@@ -304,13 +304,13 @@ func TestBulkIndexerSlowNodeLeavesWorkersForTheOthers(t *testing.T) {
 	cfg.NumWorkers = 4
 	bi := newBulkClient(t, server, cfg)
 
-	addOnNode(t, bi, cluster, "idx", "n0", 6)
+	addOnNode(t, bi, cluster, "n0", 6)
 	require.Eventually(t, func() bool { return sentTo(server, "n0") == 3 }, 10*time.Second, time.Millisecond,
 		"n0 takes all but one of the requests NumWorkers allows")
 	require.Equal(t, uint64(3), bi.Stats().InFlightRequests)
 	require.Equal(t, uint64(3), bi.Stats().QueuedBuffers, "what waits for a slot is queued, not out")
 
-	addOnNode(t, bi, cluster, "idx", "n1", 4)
+	addOnNode(t, bi, cluster, "n1", 4)
 	require.Eventually(t, func() bool { return sentTo(server, "n1") == 4 }, 10*time.Second, time.Millisecond,
 		"n1 is served through the slot n0 cannot take, while n0 does not answer")
 	require.Equal(t, 3, sentTo(server, "n0"))
@@ -390,4 +390,87 @@ func idsOnNode(t *testing.T, cluster *fakeCluster, index, node string, n int) []
 	}
 
 	return ids
+}
+
+// TestBulkIndexerMaxRequestsPerNodeCapsOneNode: MaxRequestsPerNode caps the
+// requests out to one node, and NumWorkers those out to every node together. A node
+// is held to MaxRequestsPerNode with workers to spare, and the other node takes them.
+func TestBulkIndexerMaxRequestsPerNodeCapsOneNode(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster(map[string]ShardMap{"idx": DefaultShardMap(16)}, "n0", "n1")
+	server := newFakeServer(cluster)
+	server.gate = make(chan struct{})
+	server.entered = make(chan string, 16)
+
+	cfg := fixedBatches(docBytes("idx", "n0-0000", 1), 1)
+	cfg.NumWorkers = 6
+	cfg.MaxRequestsPerNode = 2
+	bi := newBulkClient(t, server, cfg)
+
+	addOnNode(t, bi, cluster, "n0", 4)
+	addOnNode(t, bi, cluster, "n1", 4)
+
+	for range 4 {
+		receive(t, server.entered)
+	}
+	select {
+	case node := <-server.entered:
+		require.FailNow(t, "each node is held to MaxRequestsPerNode", "a fifth request went to %s", node)
+	case <-time.After(50 * time.Millisecond):
+	}
+	require.Equal(t, 2, sentTo(server, "n0"))
+	require.Equal(t, 2, sentTo(server, "n1"))
+
+	close(server.gate)
+	require.NoError(t, bi.Close(t.Context()))
+	require.Len(t, server.requests(), 8)
+}
+
+// TestBulkIndexerNumWorkersDoesNotCapOneNode: NumWorkers is no longer the cap on
+// each node. With one node, which has no other node to leave a request for, the
+// node takes every request NumWorkers allows when that is under
+// MaxRequestsPerNode, and MaxRequestsPerNode when that is under NumWorkers.
+func TestBulkIndexerNumWorkersDoesNotCapOneNode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                   string
+		numWorkers, maxPerNode int
+		want                   int
+	}{
+		{name: "NumWorkers under the node's cap", numWorkers: 3, maxPerNode: 8, want: 3},
+		{name: "the node's cap under NumWorkers", numWorkers: 8, maxPerNode: 3, want: 3},
+		{name: "no NumWorkers", maxPerNode: 5, want: 5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cluster := newFakeCluster(map[string]ShardMap{"idx": DefaultShardMap(8)}, "n0")
+			server := newFakeServer(cluster)
+			server.gate = make(chan struct{})
+			server.entered = make(chan string, 8)
+
+			cfg := fixedBatches(docBytes("idx", "n0-0000", 1), 1)
+			cfg.NumWorkers = tt.numWorkers
+			cfg.MaxRequestsPerNode = tt.maxPerNode
+			bi := newBulkClient(t, server, cfg)
+
+			addOnNode(t, bi, cluster, "n0", 8)
+			for range tt.want {
+				receive(t, server.entered)
+			}
+			select {
+			case <-server.entered:
+				require.FailNow(t, "more requests out than the caps allow")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			close(server.gate)
+			require.NoError(t, bi.Close(t.Context()))
+			require.Equal(t, tt.want, server.maxInflight())
+		})
+	}
 }

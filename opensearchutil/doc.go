@@ -65,9 +65,11 @@ then grows back slowly. A buffer that would take a node past its window waits fo
 to be answered. [BulkSizing] turns either controller off, [ShardFixed] for the shard buffers and
 [TargetFixed] for the node windows, and sets the PID gains.
 
-The number of requests in flight to a node is limited separately, to NumWorkers, or GOMAXPROCS when
-NumWorkers is 0. The write thread pool window that the transport tracks for each node is a signal,
-not a limit: it chooses the node for documents that belong to no shard.
+The number of requests in flight to a node is limited separately, to MaxRequestsPerNode, or
+GOMAXPROCS when MaxRequestsPerNode is 0. NumWorkers, when set, caps the requests in flight to every
+node together, and leaves one of them to the other nodes when there are several. The write thread
+pool window that the transport tracks for each node is a signal, not a limit: it chooses the node
+for documents that belong to no shard.
 
 An operator can override those settings without a code change, through environment variables read
 when the bulk client is built. A variable that is set and valid wins over the code:

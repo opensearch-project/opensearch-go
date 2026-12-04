@@ -366,14 +366,14 @@ func TestBulkIndexerHotShardDoesNotHoldBackTheOthers(t *testing.T) {
 // TestBulkIndexerPoolWindowDoesNotCapRequests: the write pool window the
 // transport reports ranks nodes and does not hold requests back, whether it is
 // small, the node is reported refusing writes, or it is above the bulk client's own
-// limit. A node has as many requests out as NumWorkers allows; a 429 is what backs
-// it off.
+// limit. A node has as many requests out as MaxRequestsPerNode allows; a 429 is what
+// backs it off.
 func TestBulkIndexerPoolWindowDoesNotCapRequests(t *testing.T) {
 	t.Parallel()
 
 	const (
 		shards     = 8
-		numWorkers = 4
+		maxPerNode = 4
 	)
 
 	tests := []struct {
@@ -383,7 +383,7 @@ func TestBulkIndexerPoolWindowDoesNotCapRequests(t *testing.T) {
 	}{
 		{name: "a window of one request", window: 1},
 		{name: "a node reported refusing writes", window: 8, writeOverloaded: true},
-		{name: "a window above NumWorkers", window: 16},
+		{name: "a window above MaxRequestsPerNode", window: 16},
 	}
 
 	for _, tt := range tests {
@@ -407,7 +407,7 @@ func TestBulkIndexerPoolWindowDoesNotCapRequests(t *testing.T) {
 			}
 
 			cfg := fixedBatches(docBytes("alpha", "d0000", 1000), 1)
-			cfg.NumWorkers = numWorkers
+			cfg.MaxRequestsPerNode = maxPerNode
 			bi := newBulkClient(t, server, cfg)
 
 			for shard := range shards {
@@ -415,15 +415,15 @@ func TestBulkIndexerPoolWindowDoesNotCapRequests(t *testing.T) {
 			}
 
 			// The server holds every request, so these are out at once.
-			for range numWorkers {
+			for range maxPerNode {
 				require.Equal(t, "n0", receive(t, server.entered))
 			}
-			require.EqualValues(t, numWorkers, bi.Stats().InFlightRequests)
+			require.EqualValues(t, maxPerNode, bi.Stats().InFlightRequests)
 
 			close(server.gate)
 			require.NoError(t, bi.Close(t.Context()))
 
-			require.Equal(t, numWorkers, server.maxInflight(), "never more than NumWorkers")
+			require.Equal(t, maxPerNode, server.maxInflight(), "never more than MaxRequestsPerNode")
 			require.EqualValues(t, shards, bi.Stats().NumFlushed)
 		})
 	}
