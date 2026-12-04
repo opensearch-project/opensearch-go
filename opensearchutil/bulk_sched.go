@@ -60,11 +60,21 @@ type buffer struct {
 	// so that sending it does not read state the scheduler goes on changing.
 	dest Node
 
-	// after are the earlier buffers of documents that belong to no shard that hold
-	// a document with the same id as one in this buffer. The buffer is not sent
-	// before they have finished, which keeps the documents of one id in order
-	// although such buffers are otherwise sent without regard to each other.
-	after []*buffer
+	// follows, for a buffer of documents that belong to no shard, is the earlier
+	// buffer whose documents this one's must come after: each of its documents has
+	// the order key of one in follows, which had not finished when it was added. It
+	// is not sent before follows has finished, which keeps the documents of one key
+	// in order although such buffers are otherwise sent without regard to each
+	// other. Only these held documents wait, and the buffer being filled for the
+	// rest does not; see followerFor.
+	follows *buffer
+	// costs are the size and the memory of each item of a buffer that follows
+	// another, kept so that its items can join the buffer being filled once the
+	// buffer they follow has finished; see rejoin.
+	costs []itemCost
+	// follower is the buffer still open that holds the documents waiting for this
+	// one, or nil.
+	follower *buffer
 	// finished is set once the buffer's request has completed.
 	finished bool
 
@@ -82,6 +92,12 @@ type buffer struct {
 	// waiters counts the Flush calls waiting for the buffer; they receive its
 	// error, and OnUnhandledError does not.
 	waiters int
+}
+
+// itemCost is what one item adds to its buffer: size, the estimated size of its part
+// of the request body, and reserved, what it holds of the job's memory.
+type itemCost struct {
+	size, reserved int64
 }
 
 // shardState is the bulk client's view of one shard: the buffer being filled, how many
@@ -429,58 +445,120 @@ func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKe
 		}
 	}
 
+	s.bi.stats.itemBytes.Add(uint64(max(item.bodyBytes, 0)))
+	storeMax(&s.bi.stats.maxItemBytes, uint64(max(item.bodyBytes, 0)))
+
+	s.enqueue(item, itemCost{size: size, reserved: reserved}, ss, ns, order)
+}
+
+// enqueue puts an item in a buffer of shard ss on node ns: the shard's open
+// buffer, or for a document that belongs to no shard and must follow an earlier
+// one that has not finished, the buffer that holds such documents. It must be
+// called with the lock held.
+func (s *scheduler) enqueue(item BulkIndexerItem, cost itemCost, ss *shardState, ns *nodeState, order orderKey) {
+	keyed := !ss.ordered && order.ordered()
+
+	var b *buffer
+	if keyed {
+		b = s.followerFor(ss, order)
+	}
+
 	blockedBefore := ss.hasBlockedReqs()
-	b := ss.open
 	if b == nil {
-		ss.controller.begin(ns.overloaded())
-		b = &buffer{shard: ss, node: ns, items: s.bi.getItems(), done: make(chan struct{})}
-		ss.open = b
-		ns.opens[b] = struct{}{}
-		s.live[b] = struct{}{}
+		b = ss.open
+		if b == nil {
+			ss.controller.begin(ns.overloaded())
+			b = &buffer{shard: ss, node: ns, items: s.bi.getItems(), done: make(chan struct{})}
+			ss.open = b
+			ns.opens[b] = struct{}{}
+			s.live[b] = struct{}{}
+		}
 	}
 
 	b.items = append(b.items, item)
-	s.bi.stats.itemBytes.Add(uint64(max(item.bodyBytes, 0)))
-	storeMax(&s.bi.stats.maxItemBytes, uint64(max(item.bodyBytes, 0)))
-	s.trackBlocked(ss, blockedBefore)
-	if !ss.ordered && order.ordered() {
-		s.orderAfterEarlier(b, order)
+	if b.follows != nil {
+		b.costs = append(b.costs, cost)
 	}
-	b.bytes += size
-	b.held += reserved
-	s.hold(b.node, reserved)
+	s.trackBlocked(ss, blockedBefore)
+	if keyed {
+		s.lastByID[order] = b
+	}
+	b.bytes += cost.size
+	b.held += cost.reserved
+	s.hold(b.node, cost.reserved)
 	ss.idleSince = s.bi.now()
 
 	s.sealIfFull(b)
 }
 
-// orderAfterEarlier makes buffer b of documents that belong to no shard wait for
-// the earlier buffer that holds a document with the same order key, if that has
-// not finished. A shard's buffers go one at a time, but these may be out together,
-// and two requests that carry the same document could then reach the server in
-// either order. Buffers are filled one at a time, so a buffer only ever waits for
-// an earlier one and the waits cannot form a cycle. A stream whose keys do not
-// repeat within a buffer's lifetime never waits.
-func (s *scheduler) orderAfterEarlier(b *buffer, order orderKey) {
+// followerFor returns the buffer a document that belongs to no shard must go to
+// so that it reaches the server after the earlier document with its order key, or
+// nil when it may join the open buffer ss: there is no such document unfinished,
+// or it is in that buffer already.
+//
+// A shard's buffers go one at a time, but these may be out together, and two
+// requests that carry the same document could then reach the server in either
+// order. So a document whose key is in a buffer that has not finished is held in
+// a buffer of its own that follows that one, and only it waits: the documents
+// added with it go on filling the open buffer and are sent at its size. When the
+// earlier buffer finishes, the held documents join the buffer being filled; see
+// rejoin. Buffers are filled one after another, so a buffer only ever follows an
+// earlier one and the waits cannot form a cycle. A stream whose keys do not repeat
+// within a buffer's lifetime never holds a document.
+func (s *scheduler) followerFor(ss *shardState, order orderKey) *buffer {
 	prev := s.lastByID[order]
-	s.lastByID[order] = b
-
-	if prev == nil || prev == b || slices.Contains(b.after, prev) {
-		return
+	if prev == nil || prev == ss.open {
+		return nil
 	}
 
-	b.after = append(b.after, prev)
+	// prev holds documents that wait already, and is still taking more.
+	if prev.follows != nil && !prev.sealed {
+		return prev
+	}
+
+	if f := prev.follower; f != nil && !f.sealed {
+		return f
+	}
+
+	// A follower that was sealed is sent after prev as it is; the documents that
+	// follow prev from now on gather in a new one.
+	f := &buffer{shard: prev.shard, node: prev.node, follows: prev, items: s.bi.getItems(), done: make(chan struct{})}
+	prev.follower = f
+	f.node.opens[f] = struct{}{}
+	s.live[f] = struct{}{}
+
+	return f
 }
 
-// ready reports whether every buffer b must follow has finished.
-func (b *buffer) ready() bool {
-	for _, prev := range b.after {
-		if !prev.finished {
-			return false
+// rejoin moves the documents of f, a buffer that followed one that has now
+// finished, into the buffer being filled for documents that belong to no shard, so
+// that they go out in a request of full size and not in one of their own. Each is
+// queued as Add queues it, so a document whose key is in a buffer that has not
+// finished yet waits again. It must be called with the lock held.
+func (s *scheduler) rejoin(f *buffer) {
+	delete(f.node.opens, f)
+	delete(s.live, f)
+	s.release(f.node, f.held)
+
+	items, costs := f.items, f.costs
+	for _, item := range items {
+		if order := s.bi.orderKeyFor(item); s.lastByID[order] == f {
+			delete(s.lastByID, order)
 		}
 	}
 
-	return true
+	for i, item := range items {
+		ns := s.sinkNode()
+		s.enqueue(item, costs[i], ns.sink, ns, s.bi.orderKeyFor(item))
+	}
+
+	f.items, f.costs = nil, nil
+	s.bi.putItems(items)
+}
+
+// ready reports whether the buffer b follows, if any, has finished.
+func (b *buffer) ready() bool {
+	return b.follows == nil || b.follows.finished
 }
 
 // hold records that n more bytes are held for the node, in an open buffer.
@@ -559,8 +637,9 @@ func (s *scheduler) nodeHasRoom(ns *nodeState, bytes int64) bool {
 }
 
 // sealFullest seals the fullest open buffer that can go out at once: its shard has
-// no earlier buffer unfinished, it follows no unfinished buffer that holds one of its
-// ids, and its node has room for it; see nodeHasRoom. The shard's test is stricter
+// no earlier buffer unfinished, it does not hold documents that wait for an earlier
+// buffer with their key (see followerFor), and its node has room for it; see
+// nodeHasRoom. The shard's test is stricter
 // than pump's, which only waits for an earlier request to be out. Sealing a buffer
 // that cannot go out frees nothing, because it only queues until the requests ahead
 // of it are answered, and it splits the batch it was becoming into small requests.
@@ -629,7 +708,7 @@ func (s *scheduler) pump() {
 
 			continue
 		}
-		b.after = nil
+		b.follows, b.costs = nil, nil
 
 		blockedBefore := ss.hasBlockedReqs()
 		ns.queued--
@@ -721,6 +800,15 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 			if order := s.bi.orderKeyFor(item); s.lastByID[order] == b {
 				delete(s.lastByID, order)
 			}
+		}
+	}
+	// The documents that waited for this buffer may go now. Those not yet sealed
+	// join the buffer being filled; a follower that was sealed, by a flush, is sent
+	// on its own, which pump below does.
+	if f := b.follower; f != nil {
+		b.follower = nil
+		if !f.sealed {
+			s.rejoin(f)
 		}
 	}
 	b.err = err
