@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The OpenSearch Contributors require contributions made to
+// this file be licensed under the Apache-2.0 license or a
+// compatible open source license.
+
+//go:build !integration
+
+package opensearchutil
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// TestBulkIndexerAgainstACongestedCluster runs the bulk client over the real
+// transport against a fakeOpenSearch whose nodes have a write pool of a few threads
+// and a bounded queue, and refuse with a 429 what the queue cannot hold. A node
+// indexes a request for a fixed cost plus a cost per byte, so a node serves at most
+// its threads' worth of requests at once, and those beyond only wait: throughput
+// levels off once every node's threads are busy, whatever the client keeps out.
+//
+// It logs, for each shard count, NumWorkers and way of refusing, the throughput,
+// what the nodes held and how busy their threads were, the 429s, and how the
+// client's windows moved. It checks only that every document was indexed and that
+// the transport asked for nothing the fake does not serve; the numbers are for
+// reading.
+func TestBulkIndexerAgainstACongestedCluster(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a measurement, not a check")
+	}
+
+	const (
+		nodes, threads, queue = 3, 6, 50
+		docs, docBytes        = 200000, 1024
+	)
+
+	tests := []struct {
+		shards, numWorkers int
+		rejectItems        bool
+	}{
+		{shards: 48, numWorkers: 0},
+		{shards: 48, numWorkers: 6},
+		{shards: 48, numWorkers: 18},
+		{shards: 48, numWorkers: 48},
+		{shards: 192, numWorkers: 0},
+		{shards: 192, numWorkers: 6},
+		{shards: 192, numWorkers: 18},
+		{shards: 192, numWorkers: 48},
+		{shards: 192, numWorkers: 0, rejectItems: true},
+		{shards: 192, numWorkers: 48, rejectItems: true},
+	}
+
+	for _, tt := range tests {
+		name := fmt.Sprintf("shards=%d/NumWorkers=%d/itemRejects=%t", tt.shards, tt.numWorkers, tt.rejectItems)
+		t.Run(name, func(t *testing.T) {
+			cluster := newFakeOpenSearch(fakeOSConfig{
+				Nodes:      nodes,
+				Processors: threads,
+				Pools:      map[string]fakePoolConfig{poolNameWrite: {Type: fakePoolFixed, Size: threads, Queue: queue}},
+				Indices:    map[string]int{"idx": tt.shards},
+				// 1ms a request, 10 MiB/s a thread, and up to 1ms more.
+				Fixed: time.Millisecond, PerByte: time.Second / (10 << 20), Jitter: time.Millisecond,
+				RejectItems: tt.rejectItems,
+			})
+			client := cluster.client(t, 50*time.Millisecond)
+
+			// A policy that retries what the cluster refused, so every document is
+			// indexed in the end, as a production client configures it.
+			bi, err := NewBulkIndexer(BulkIndexerConfig{
+				Client:        client,
+				NumWorkers:    tt.numWorkers,
+				FlushBytes:    256 << 10,
+				FlushInterval: time.Second,
+				RetryPolicy: RetryPolicyFunc(func(attempt int, e *BulkError) (time.Duration, bool) {
+					return 5 * time.Millisecond, e.Kind == KindRejected && attempt < 100
+				}),
+			})
+			require.NoError(t, err)
+
+			r := runCongested(t, cluster, bi, docs, docBytes)
+			require.Empty(t, cluster.unknownRequests(), "the transport asked for nothing the fake does not serve")
+
+			t.Logf("%s: %.1f MiB/s in %s; per node: outstanding mean %.1f peak %d, threads busy %.0f%% peak %d, "+
+				"queue peak %d, queue wait %s/req; 429s: request %d, breaker %d, item %d; "+
+				"client: requests %d (%.0f KiB mean), NumRejections %d, byte window min %.3f mean median %.2f; "+
+				"transport: stats polls %d, write cwnd %d..%d, overloaded in %d samples",
+				name, r.mibps, r.elapsed.Round(time.Millisecond), r.meanOutstanding, r.peakOutstanding,
+				100*r.utilization, r.peakActive, r.peakQueue, r.waitPerReq.Round(time.Microsecond),
+				r.poolRejects, r.breakerRejects, r.itemRejects,
+				r.stats.NumRequests, r.meanReqKiB, r.stats.NumRejections, r.minWindow, r.meanMedianWindow,
+				r.statsPolls, r.minCwnd, r.maxCwnd, r.overloadedSamples)
+		})
+	}
+}
+
+// congestedRun is what one bulk run against a fakeOpenSearch measured.
+type congestedRun struct {
+	stats   BulkIndexerStats
+	elapsed time.Duration
+	mibps   float64
+
+	meanOutstanding             float64
+	peakOutstanding, peakActive int64
+	peakQueue                   int64
+	utilization                 float64
+	waitPerReq                  time.Duration
+	poolRejects, breakerRejects int64
+	itemRejects                 int64
+	meanReqKiB                  float64
+	minWindow, meanMedianWindow float64
+	// minCwnd and maxCwnd are the narrowest and widest write pool window the
+	// transport gave any node, and overloadedSamples how many samples found a node's
+	// write pool marked overloaded; statsPolls counts the statistics polls.
+	minCwnd, maxCwnd  int
+	overloadedSamples int
+	statsPolls        int64
+}
+
+// runCongested adds docs documents of docBytes each to bi from many goroutines
+// while sampling the client's per-node byte window, closes bi, and returns what the
+// run measured.
+func runCongested(t *testing.T, cluster *fakeOpenSearch, bi BulkIndexer, docs, docBytes int) congestedRun {
+	t.Helper()
+
+	body := `{"f":"` + strings.Repeat("x", docBytes) + `"}`
+	r := congestedRun{minWindow: 1, meanMedianWindow: 1, minCwnd: 1 << 30}
+	router := bi.(*bulkClient).router
+	start := time.Now()
+
+	// Sample the narrowest window any node has, and the median node's, through the
+	// run.
+	done := make(chan struct{})
+	var sampler sync.WaitGroup
+	var windowSum float64
+	var windowSamples int
+	sampler.Go(func() {
+		var targets []BulkTargetStats
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+			targets = bi.GetTargetStats(targets)
+			for _, ts := range targets {
+				r.minWindow = min(r.minWindow, ts.Window)
+			}
+			for _, n := range router.WriteNodes() {
+				pw := n.pool()
+				r.minCwnd, r.maxCwnd = min(r.minCwnd, pw.Window), max(r.maxCwnd, pw.Window)
+				if pw.Overloaded {
+					r.overloadedSamples++
+				}
+			}
+			s := bi.Stats().TargetWindow
+			windowSum += s.Median
+			windowSamples++
+		}
+	})
+
+	const producers = 64
+	var wg sync.WaitGroup
+	for p := range producers {
+		wg.Go(func() {
+			for i := p; i < docs; i += producers {
+				if err := bi.Add(t.Context(), BulkIndexerItem{
+					Index: "idx", Action: actionIndex, DocumentID: fmt.Sprint("d", i), Body: strings.NewReader(body),
+				}); err != nil {
+					t.Errorf("Add %d: %v", i, err)
+
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	require.NoError(t, bi.Close(t.Context()))
+	r.elapsed = time.Since(start)
+	close(done)
+	sampler.Wait()
+	if windowSamples > 0 {
+		r.meanMedianWindow = windowSum / float64(windowSamples)
+	}
+
+	r.stats = bi.Stats()
+	require.EqualValues(t, docs, r.stats.NumIndexed, "every document is indexed, 429s and all")
+	require.Zero(t, r.stats.NumFailed)
+
+	var indexed, requests, busy, wait, completed int64
+	var outstandingSum float64
+	for _, n := range cluster.truth() {
+		indexed += n.IndexedBytes
+		requests += n.BulkRequests
+		busy += int64(n.Busy)
+		wait += int64(n.Wait)
+		completed += n.Completed
+		outstandingSum += n.MeanOutstanding
+		r.peakOutstanding = max(r.peakOutstanding, n.PeakOutstanding)
+		r.peakActive = max(r.peakActive, n.PeakActive)
+		r.peakQueue = max(r.peakQueue, n.PeakQueue)
+		r.poolRejects += n.PoolRejects
+		r.breakerRejects += n.BreakerRejects
+		r.itemRejects += n.ItemRejects
+		r.statsPolls += n.StatsPolls
+	}
+	threads := cluster.cfg.Pools[poolNameWrite].Size
+	r.mibps = float64(indexed) / r.elapsed.Seconds() / (1 << 20)
+	r.meanOutstanding = outstandingSum / float64(len(cluster.nodes))
+	r.utilization = float64(busy) / float64(r.elapsed) / float64(len(cluster.nodes)*threads)
+	if completed > 0 {
+		r.waitPerReq = time.Duration(wait / completed)
+	}
+	if r.stats.NumRequests > 0 {
+		r.meanReqKiB = float64(r.stats.RequestBytes) / float64(r.stats.NumRequests) / 1024
+	}
+
+	return r
+}
