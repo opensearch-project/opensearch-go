@@ -11,6 +11,7 @@ package opensearchutil_test
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"runtime"
 	"strings"
@@ -26,12 +27,14 @@ import (
 	"github.com/opensearch-project/opensearch-go/v5/opensearchutil"
 )
 
-// slowBulk is an http.RoundTripper that holds every _bulk response for delay
-// after the server has answered, as a network with that much latency would, and
-// records how many _bulk requests are out to each host at once.
+// slowBulk is an http.RoundTripper that holds every _bulk response, after the
+// server has answered, for a time drawn uniformly from [0, maxDelay), as a network
+// whose latency varies would, and records how many _bulk requests are out to each
+// host at once. Requests that take different times keep the bulk client from
+// sending them in lockstep, as a fixed delay would.
 type slowBulk struct {
-	next  http.RoundTripper
-	delay time.Duration
+	next     http.RoundTripper
+	maxDelay time.Duration
 
 	mu   sync.Mutex
 	out  map[string]int
@@ -57,8 +60,9 @@ func (s *slowBulk) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	resp, err := s.next.RoundTrip(req)
 
+	delay := rand.N(s.maxDelay)
 	select {
-	case <-time.After(s.delay):
+	case <-time.After(delay):
 	case <-req.Context().Done():
 	}
 
@@ -80,7 +84,7 @@ func (s *slowBulk) maxPeak() int {
 
 // TestBulkIndexerSendsShardsToANodeInParallel_Integration writes to an index with
 // more shards on a node than the client has CPUs, over a network slow enough that
-// requests overlap. A request out waits on the network and the node, not on a CPU
+// requests overlap: each _bulk response is held up to 100ms, 50ms on average. A request out waits on the network and the node, not on a CPU
 // here, so the bulk client must not hold a node to the local CPU count: it sends
 // each ready shard as its own request, and more than GOMAXPROCS of them are out
 // to a node at once. The throughput is logged, to follow it from run to run; the
@@ -91,7 +95,7 @@ func TestBulkIndexerSendsShardsToANodeInParallel_Integration(t *testing.T) {
 	if next == nil {
 		next = http.DefaultTransport.(*http.Transport).Clone()
 	}
-	slow := &slowBulk{next: next, delay: 100 * time.Millisecond, out: map[string]int{}, peak: map[string]int{}}
+	slow := &slowBulk{next: next, maxDelay: 100 * time.Millisecond, out: map[string]int{}, peak: map[string]int{}}
 	cfg.Client.Transport = slow
 	client, err := opensearchapi.NewClient(*cfg)
 	require.NoError(t, err)
