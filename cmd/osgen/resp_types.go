@@ -38,8 +38,8 @@ type unionBranch struct {
 	// (e.g. "_common.analysis___CharFilterDefinition"). Retained because the
 	// key's local segment is the only unqualified name for the branch: the Go
 	// type name carries the group prefix, which the enclosing union name already
-	// supplies. Empty for inline and primitive branches.
-	SchemaKey string
+	// supplies. The zero key for inline and primitive branches.
+	SchemaKey ir.SchemaKey
 	// TokenClass is the JSON token this branch decodes from. It separates
 	// branches only when they land in different classes (see ir.TokenClass).
 	TokenClass ir.TokenClass
@@ -77,13 +77,13 @@ type extraKeys struct {
 
 // goType represents a generated Go struct type or oneOf/anyOf union.
 type goType struct {
-	Name      string    // Go type name (e.g. "ClusterHealthResp", "ShardStatistics")
-	Pkg       string    // full import path (see ir.DefaultCoreImportPath)
-	SchemaRef string    // original spec schema key (e.g. "_common___ShardStatistics")
-	Fields    []goField // struct fields in declaration order
-	IsResp    bool      // true for top-level response body types (gets Inspect method)
-	IsShared  bool      // true for types emitted to types_gen.go (shared across operations)
-	IsUnion   bool      // true for oneOf/anyOf union types
+	Name      string       // Go type name (e.g. "ClusterHealthResp", "ShardStatistics")
+	Pkg       string       // full import path (see ir.DefaultCoreImportPath)
+	SchemaRef ir.SchemaKey // the walk path of the schema this type was generated from
+	Fields    []goField    // struct fields in declaration order
+	IsResp    bool         // true for top-level response body types (gets Inspect method)
+	IsShared  bool         // true for types emitted to types_gen.go (shared across operations)
+	IsUnion   bool         // true for oneOf/anyOf union types
 	// IsAmbiguousWire marks a union whose branches collide on JSON token class,
 	// so the payload must be inspected to pick one.
 	IsAmbiguousWire bool
@@ -118,9 +118,9 @@ type goType struct {
 // typeRegistry tracks generated types, deduplicates by schema ref, and
 // provides stable iteration order.
 type typeRegistry struct {
-	byRef  map[string]*goType // schema ref -> type (for dedup)
-	byName map[string]*goType // Go name -> type (for collision detection)
-	order  []string           // insertion-order schema refs
+	byRef  map[ir.SchemaKey]*goType // schema key -> type (for dedup)
+	byName map[string]*goType       // Go name -> type (for collision detection)
+	order  []ir.SchemaKey           // insertion-order schema keys
 
 	// collisions records cases where two distinct schema refs derived the same
 	// Go type name. The second registrant is dropped (see register), which
@@ -138,9 +138,9 @@ type typeRegistry struct {
 
 // nameCollision records two schema refs that mapped to the same Go type name.
 type nameCollision struct {
-	Name       string // the Go type name both refs produced
-	KeptRef    string // schema ref already holding the name
-	DroppedRef string // schema ref that was dropped because of the clash
+	Name       string       // the Go type name both refs produced
+	KeptRef    ir.SchemaKey // schema key already holding the name
+	DroppedRef ir.SchemaKey // schema key that was dropped because of the clash
 }
 
 func newTypeRegistry(corePkg string) *typeRegistry {
@@ -149,7 +149,7 @@ func newTypeRegistry(corePkg string) *typeRegistry {
 		coreImport = modulePath + "/" + corePkg
 	}
 	return &typeRegistry{
-		byRef:      make(map[string]*goType),
+		byRef:      make(map[ir.SchemaKey]*goType),
 		byName:     make(map[string]*goType),
 		CorePkg:    corePkg,
 		CoreImport: coreImport,
@@ -179,6 +179,16 @@ func (r *typeRegistry) register(t *goType) (*goType, bool) {
 	return t, true
 }
 
+// registeredName registers t and returns the Go type name a reference to it
+// should use: the registered type's name, or goTypeRawMessage when t's name is
+// taken by another schema, so the reference never takes that schema's type.
+func (r *typeRegistry) registeredName(t *goType) string {
+	if registered, _ := r.register(t); registered != nil {
+		return registered.Name
+	}
+	return goTypeRawMessage
+}
+
 // recordCollision appends c unless a collision for the same dropped ref is
 // already recorded. A dropped ref can be re-attempted from multiple parent
 // fields during the walk; deduping keeps the reported count equal to the number
@@ -193,14 +203,14 @@ func (r *typeRegistry) recordCollision(c nameCollision) {
 }
 
 // lookup returns a previously registered type by its schema ref.
-func (r *typeRegistry) lookup(ref string) (*goType, bool) {
+func (r *typeRegistry) lookup(ref ir.SchemaKey) (*goType, bool) {
 	t, ok := r.byRef[ref]
 	return t, ok
 }
 
 // addParamName records wire as a query parameter using the string enum
 // registered under ref, keeping ParamNames sorted and deduplicated.
-func (r *typeRegistry) addParamName(ref, wire string) {
+func (r *typeRegistry) addParamName(ref ir.SchemaKey, wire string) {
 	t, ok := r.byRef[ref]
 	if !ok || !t.IsStringEnum {
 		return
@@ -223,8 +233,8 @@ func (r *typeRegistry) addParamName(ref, wire string) {
 //
 // The alias is not appended to r.order, so the type is emitted once, under the
 // name it was originally registered with.
-func (r *typeRegistry) aliasRef(ref string, target *goType) {
-	if ref == "" || target == nil {
+func (r *typeRegistry) aliasRef(ref ir.SchemaKey, target *goType) {
+	if ref.IsZero() || target == nil {
 		return
 	}
 	if _, exists := r.byRef[ref]; exists {
@@ -321,7 +331,7 @@ func (r *typeRegistry) forOperation(group string) []*goType {
 	var result []*goType
 	for _, ref := range r.order {
 		t := r.byRef[ref]
-		if !t.IsShared && schemaGroup(t.SchemaRef) == group {
+		if !t.IsShared && t.SchemaRef.Group() == group {
 			result = append(result, t)
 		}
 	}
@@ -338,12 +348,12 @@ func (r *typeRegistry) forOperation(group string) []*goType {
 // or the field's type reference dangles. Such a type is only ever inlined into
 // its own operation's Resp (its schema type is not otherwise emitted), so
 // emitting it here as a referenced sibling is correct and non-duplicative.
-func (r *typeRegistry) reachableFrom(startRef string) []*goType {
-	visited := make(map[string]bool)
+func (r *typeRegistry) reachableFrom(startRef ir.SchemaKey) []*goType {
+	visited := make(set[ir.SchemaKey])
 	var result []*goType
 
-	var walk func(ref string)
-	walk = func(ref string) {
+	var walk func(ref ir.SchemaKey)
+	walk = func(ref ir.SchemaKey) {
 		t, ok := r.byRef[ref]
 		if !ok {
 			return
@@ -351,10 +361,10 @@ func (r *typeRegistry) reachableFrom(startRef string) []*goType {
 		for _, f := range t.Fields {
 			typeName := unwrapTypeName(f.GoType)
 			child, ok := r.byName[typeName]
-			if !ok || visited[child.SchemaRef] {
+			if !ok || visited.has(child.SchemaRef) {
 				continue
 			}
-			visited[child.SchemaRef] = true
+			visited.add(child.SchemaRef)
 			if !child.IsShared {
 				result = append(result, child)
 			}
@@ -363,10 +373,10 @@ func (r *typeRegistry) reachableFrom(startRef string) []*goType {
 		for _, b := range t.Branches {
 			typeName := unwrapTypeName(b.GoType)
 			child, ok := r.byName[typeName]
-			if !ok || visited[child.SchemaRef] {
+			if !ok || visited.has(child.SchemaRef) {
 				continue
 			}
-			visited[child.SchemaRef] = true
+			visited.add(child.SchemaRef)
 			if !child.IsShared {
 				result = append(result, child)
 			}
@@ -412,22 +422,4 @@ func (r *typeRegistry) promoteSharedDeps() {
 			}
 		}
 	}
-}
-
-// schemaGroup extracts the group portion from a schema ref key.
-// e.g. "cluster.health___IndexHealthStats" -> "cluster.health"
-func schemaGroup(ref string) string {
-	if idx := indexTripleUnderscore(ref); idx >= 0 {
-		return ref[:idx]
-	}
-	return ""
-}
-
-func indexTripleUnderscore(s string) int {
-	for i := 0; i+2 < len(s); i++ {
-		if s[i] == '_' && s[i+1] == '_' && s[i+2] == '_' {
-			return i
-		}
-	}
-	return -1
 }

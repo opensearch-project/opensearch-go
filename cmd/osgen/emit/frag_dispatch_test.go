@@ -692,7 +692,7 @@ func TestPartialFailureFragment_Body(t *testing.T) {
 				// fallback.
 				reg.Register(&ir.Type{
 					Name:      "CustomBulkItem",
-					SchemaRef: "#/test/CustomBulkItem",
+					SchemaRef: ir.RootKey("#/test/CustomBulkItem"),
 					Scope:     ir.ScopeLocal,
 					Fields: []ir.Field{
 						{GoName: "Create", GoType: "*CustomBulkRespItem", IsPointer: true},
@@ -811,7 +811,7 @@ func TestPartialFailureFragment_Body(t *testing.T) {
 				if _, ok := reg.LookupByName("MSearchFlatItem"); !ok {
 					reg.Register(&ir.Type{
 						Name:      "MSearchFlatItem",
-						SchemaRef: "#/test/MSearchFlatItem",
+						SchemaRef: ir.RootKey("#/test/MSearchFlatItem"),
 						Scope:     ir.ScopeLocal,
 						Fields: []ir.Field{
 							{GoName: "Shards", GoType: "ShardStatistics"},
@@ -852,7 +852,7 @@ func TestPartialFailureFragment_Body(t *testing.T) {
 				// so resolveUnionShape classifies both sides.
 				reg.Register(&ir.Type{
 					Name:      "MsearchSuccessBranch",
-					SchemaRef: "#/test/MsearchSuccessBranch",
+					SchemaRef: ir.RootKey("#/test/MsearchSuccessBranch"),
 					Scope:     ir.ScopeLocal,
 					Fields: []ir.Field{
 						{GoName: "Shards", GoType: "ShardStatistics"},
@@ -860,7 +860,7 @@ func TestPartialFailureFragment_Body(t *testing.T) {
 				})
 				reg.Register(&ir.Type{
 					Name:      "MsearchErrorBranch",
-					SchemaRef: "#/test/MsearchErrorBranch",
+					SchemaRef: ir.RootKey("#/test/MsearchErrorBranch"),
 					Scope:     ir.ScopeLocal,
 					Fields: []ir.Field{
 						{GoName: "Status", GoType: "int"},
@@ -869,7 +869,7 @@ func TestPartialFailureFragment_Body(t *testing.T) {
 				})
 				reg.Register(&ir.Type{
 					Name:      "MSearchUnionItem",
-					SchemaRef: "#/test/MSearchUnionItem",
+					SchemaRef: ir.RootKey("#/test/MSearchUnionItem"),
 					Kind:      ir.TypeUnion,
 					Scope:     ir.ScopeLocal,
 					Branches: []ir.UnionBranch{

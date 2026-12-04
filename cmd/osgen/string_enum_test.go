@@ -15,6 +15,8 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/require"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 // constBranch builds a {type: string, const: v} oneOf branch, optionally
@@ -50,7 +52,7 @@ func TestEnumParser_ConstOneOf(t *testing.T) {
 			constBranch("data_hot", "hot data", nil),
 			constBranch("ml", "machine learning", nil),
 		}}
-		got, shape := enumParser{}.constOneOf("NodeRole", "_common___NodeRole", schema)
+		got, shape := enumParser{}.constOneOf("NodeRole", ir.RootKey("_common___NodeRole"), schema)
 		require.Equal(t, enumShapeConst, shape)
 		require.Equal(t, []constEnumValue{
 			{Value: "data_hot", Description: "hot data"},
@@ -67,7 +69,7 @@ func TestEnumParser_ConstOneOf(t *testing.T) {
 			constBranch("search", "3.0 search", map[string]any{extVersionAdded: "3.0"}),
 		}}
 		var warn strings.Builder
-		got, shape := enumParser{warnW: &warn}.constOneOf("NodeRole", "_common___NodeRole", schema)
+		got, shape := enumParser{warnW: &warn}.constOneOf("NodeRole", ir.RootKey("_common___NodeRole"), schema)
 		require.Equal(t, enumShapeConst, shape)
 		require.Len(t, got, 1)
 		require.Equal(t, "search", got[0].Value)
@@ -85,7 +87,7 @@ func TestEnumParser_ConstOneOf(t *testing.T) {
 			constBranch("async", "lower", nil),
 		}}
 		var warn strings.Builder
-		got, shape := enumParser{warnW: &warn}.constOneOf("IndicesTranslogDurability", "indices._common___TranslogDurability", schema)
+		got, shape := enumParser{warnW: &warn}.constOneOf("IndicesTranslogDurability", ir.RootKey("indices._common___TranslogDurability"), schema)
 		require.Equal(t, enumShapeConst, shape)
 		require.Len(t, got, 1)
 		require.Equal(t, "ASYNC", got[0].Value)
@@ -101,7 +103,7 @@ func TestEnumParser_ConstOneOf(t *testing.T) {
 		}}
 		vr, err := ParseVersionRange("epoch", "2.19", "epoch", false)
 		require.NoError(t, err)
-		got, shape := enumParser{vr: vr}.constOneOf("NodeRole", "_common___NodeRole", schema)
+		got, shape := enumParser{vr: vr}.constOneOf("NodeRole", ir.RootKey("_common___NodeRole"), schema)
 		require.Equal(t, enumShapeConst, shape)
 		require.Len(t, got, 1)
 		require.Equal(t, "data", got[0].Value)
@@ -114,14 +116,14 @@ func TestEnumParser_ConstOneOf(t *testing.T) {
 			{Value: openapi3.NewStringSchema()},
 			{Value: openapi3.NewIntegerSchema()},
 		}}
-		_, shape := enumParser{}.constOneOf("X", "x___X", schema)
+		_, shape := enumParser{}.constOneOf("X", ir.RootKey("x___X"), schema)
 		require.Equal(t, enumShapeNone, shape)
 	})
 
 	t.Run("honors the deny-list", func(t *testing.T) {
 		t.Parallel()
 		schema := &openapi3.Schema{OneOf: openapi3.SchemaRefs{constBranch("a", "", nil)}}
-		key := "x___Denied"
+		key := ir.RootKey("x___Denied")
 		// Clone the real deny-list as a starting point and add to the copy, so the
 		// test exercises deny behavior without mutating the package global (which
 		// other parallel tests read).
@@ -165,7 +167,7 @@ func TestEnumParser_RejectsUnusableInput(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/allowParam=%t", tt.name, allowParam), func(t *testing.T) {
 				t.Parallel()
 				var warn strings.Builder
-				got, shape := enumParser{warnW: &warn}.parse("X", "x___X", tt.schema, allowParam)
+				got, shape := enumParser{warnW: &warn}.parse("X", ir.RootKey("x___X"), tt.schema, allowParam)
 				if tt.want == nil {
 					require.Equal(t, enumShapeNone, shape)
 					require.Nil(t, got)
@@ -201,13 +203,13 @@ func TestWalkerStringEnumConst(t *testing.T) {
 			},
 		},
 	}
-	w := &walker{registry: reg, spec: spec, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: spec, inFlight: make(set[ir.SchemaKey])}
 
 	ref := &openapi3.SchemaRef{Ref: "#/components/schemas/_common___NodeRole", Value: spec.Components.Schemas["_common___NodeRole"].Value}
-	got := w.walkSchema(ref, "somefield", "nodes", true)
+	got := w.walkSchema(ref, ir.RootKey("somefield"), "nodes", true)
 	require.Equal(t, "NodeRole", got)
 
-	registered, ok := reg.lookup("_common___NodeRole")
+	registered, ok := reg.lookup(ir.RootKey("_common___NodeRole"))
 	require.True(t, ok)
 	require.True(t, registered.IsStringEnum)
 	require.True(t, registered.IsShared)
@@ -240,8 +242,8 @@ func TestTypeQueryParamEnums(t *testing.T) {
 	ops := []apiOperation{{
 		Group: "cat.nodes",
 		QueryParams: []apiQueryParam{
-			{ParamName: "time", GoName: "Time", GoType: "string", SchemaRef: "_common___TimeUnit"},
-			{ParamName: "bytes", GoName: "Bytes", GoType: "string", SchemaRef: ""},
+			{ParamName: "time", GoName: "Time", GoType: "string", SchemaRef: ir.RootKey("_common___TimeUnit")},
+			{ParamName: "bytes", GoName: "Bytes", GoType: "string", SchemaRef: ir.RootKey("")},
 		},
 	}}
 
@@ -257,7 +259,7 @@ func TestTypeQueryParamEnums(t *testing.T) {
 	require.False(t, bytes.IsStringEnum)
 
 	// The enum type is registered as a shared string enum.
-	registered, ok := reg.lookup("_common___TimeUnit")
+	registered, ok := reg.lookup(ir.RootKey("_common___TimeUnit"))
 	require.True(t, ok)
 	require.True(t, registered.IsStringEnum)
 	require.Equal(t, []string{"d", "h"}, constValueList(registered.EnumConsts))
@@ -349,7 +351,7 @@ func TestEnumParser_ParamShape(t *testing.T) {
 			t.Parallel()
 
 			var warn strings.Builder
-			got, shape := enumParser{warnW: &warn}.parse("X", "x___X", tt.schema, true)
+			got, shape := enumParser{warnW: &warn}.parse("X", ir.RootKey("x___X"), tt.schema, true)
 			ok := shape != enumShapeNone
 			require.Equal(t, tt.wantOK, ok)
 			if !tt.wantOK {
@@ -367,7 +369,7 @@ func TestEnumParser_ParamShape(t *testing.T) {
 				require.Contains(t, warn.String(), tt.wantWarn)
 			}
 
-			_, strictShape := enumParser{}.constOneOf("X", "x___X", tt.schema)
+			_, strictShape := enumParser{}.constOneOf("X", ir.RootKey("x___X"), tt.schema)
 			require.Equal(t, enumShapeNone, strictShape)
 		})
 	}
@@ -411,8 +413,11 @@ func TestTypeQueryParamEnums_Aliases(t *testing.T) {
 	ops := []apiOperation{{
 		Group: "indices.refresh",
 		QueryParams: []apiQueryParam{
-			{ParamName: "refresh", GoName: "Refresh", GoType: "string", SchemaRef: "_common___Refresh"},
-			{ParamName: "expand_wildcards", GoName: "ExpandWildcards", GoType: "[]string", IsList: true, SchemaRef: "_common___ExpandWildcards"},
+			{ParamName: "refresh", GoName: "Refresh", GoType: "string", SchemaRef: ir.RootKey("_common___Refresh")},
+			{
+				ParamName: "expand_wildcards", GoName: "ExpandWildcards", GoType: "[]string", IsList: true,
+				SchemaRef: ir.RootKey("_common___ExpandWildcards"),
+			},
 		},
 	}}
 
@@ -421,7 +426,7 @@ func TestTypeQueryParamEnums_Aliases(t *testing.T) {
 	refresh := ops[0].QueryParams[0]
 	require.Equal(t, "Refresh", refresh.GoType)
 	require.True(t, refresh.IsStringEnum)
-	registered, ok := reg.lookup("_common___Refresh")
+	registered, ok := reg.lookup(ir.RootKey("_common___Refresh"))
 	require.True(t, ok)
 	require.True(t, registered.IsAlias)
 	require.Equal(t, []string{"true", "wait_for"}, constValueList(registered.EnumConsts))
@@ -429,7 +434,7 @@ func TestTypeQueryParamEnums_Aliases(t *testing.T) {
 	expandParam := ops[0].QueryParams[1]
 	require.Equal(t, "[]ExpandWildcard", expandParam.GoType)
 	require.True(t, expandParam.IsList)
-	elem, ok := reg.lookup("_common___ExpandWildcard")
+	elem, ok := reg.lookup(ir.RootKey("_common___ExpandWildcard"))
 	require.True(t, ok)
 	require.True(t, elem.IsAlias)
 }
@@ -460,7 +465,7 @@ func TestTypeListParamEnum_LeavesStringSlice(t *testing.T) {
 			list:   refList,
 			schema: openapi3.Schemas{"_common___ExpandWildcard": {Value: expand}},
 			setup: func(w *walker) {
-				_, ok := w.resolveStringEnumConst("_common___ExpandWildcard", expand, "", false)
+				_, ok := w.resolveStringEnumConst(ir.RootKey("_common___ExpandWildcard"), expand, "", false)
 				require.True(t, ok)
 			},
 		},
@@ -481,7 +486,7 @@ func TestTypeListParamEnum_LeavesStringSlice(t *testing.T) {
 			w := &walker{
 				registry: newTypeRegistry(opensearchAPIPkgName),
 				spec:     &openapi3.T{Components: &openapi3.Components{Schemas: schemas}},
-				inFlight: make(set[string]),
+				inFlight: make(set[ir.SchemaKey]),
 			}
 			if tt.setup != nil {
 				tt.setup(w)
@@ -506,10 +511,10 @@ func TestTypeQueryParamEnums_StrictScalarStaysNamed(t *testing.T) {
 		"_common___TimeUnit": &openapi3.SchemaRef{Value: &openapi3.Schema{OneOf: openapi3.SchemaRefs{constBranch("d", "", nil)}}},
 	}}}
 	namedOps := []apiOperation{{Group: "cat.nodes", QueryParams: []apiQueryParam{
-		{ParamName: "time", GoName: "Time", GoType: "string", SchemaRef: "_common___TimeUnit"},
+		{ParamName: "time", GoName: "Time", GoType: "string", SchemaRef: ir.RootKey("_common___TimeUnit")},
 	}}}
 	typeQueryParamEnums(namedOps, namedSpec, named, VersionRange{})
-	timeUnit, ok := named.lookup("_common___TimeUnit")
+	timeUnit, ok := named.lookup(ir.RootKey("_common___TimeUnit"))
 	require.True(t, ok)
 	require.False(t, timeUnit.IsAlias)
 }
@@ -520,8 +525,9 @@ func TestResolveStringEnumConst_ResponseWalkUnchanged(t *testing.T) {
 	t.Parallel()
 
 	spec := refreshEnumSpec()
-	w := &walker{registry: newTypeRegistry(opensearchAPIPkgName), spec: spec, inFlight: make(map[string]struct{})}
-	_, isEnum := w.resolveStringEnumConst("_common___Refresh", spec.Components.Schemas["_common___Refresh"].Value, "indices", false)
+	w := &walker{registry: newTypeRegistry(opensearchAPIPkgName), spec: spec, inFlight: make(set[ir.SchemaKey])}
+	refresh := spec.Components.Schemas["_common___Refresh"].Value
+	_, isEnum := w.resolveStringEnumConst(ir.RootKey("_common___Refresh"), refresh, "indices", false)
 	require.False(t, isEnum)
 }
 
@@ -572,13 +578,13 @@ func TestTypeQueryParamEnums_GlobalFormat(t *testing.T) {
 	typeQueryParamEnums(ops, spec, reg, VersionRange{})
 
 	require.Empty(t, ops[0].QueryParams)
-	registered, ok := reg.lookup("_common___CatResponseFormat")
+	registered, ok := reg.lookup(ir.RootKey("_common___CatResponseFormat"))
 	require.True(t, ok)
 	require.Equal(t, "CatRespFormat", registered.Name)
 	require.True(t, registered.IsShared)
 	require.True(t, registered.IsAlias)
 	require.Equal(t, []string{"text", "json"}, constValueList(registered.EnumConsts))
-	_, ok = reg.lookup("_common___Other")
+	_, ok = reg.lookup(ir.RootKey("_common___Other"))
 	require.False(t, ok)
 }
 
@@ -608,11 +614,15 @@ func TestTypeQueryParamEnums_GlobalFormatOrder(t *testing.T) {
 		paths.Set(fmt.Sprintf("/p%d", i), &openapi3.PathItem{Parameters: openapi3.Parameters{formatParam(key)}})
 	}
 	spec := &openapi3.T{Paths: paths, Components: &openapi3.Components{Schemas: schemas}}
+	wantOrder := make([]ir.SchemaKey, 0, len(keys))
+	for _, key := range keys {
+		wantOrder = append(wantOrder, ir.RootKey(key))
+	}
 
 	for range 20 {
 		reg := newTypeRegistry(opensearchAPIPkgName)
 		typeQueryParamEnums(nil, spec, reg, VersionRange{})
-		require.Equal(t, keys, reg.order)
+		require.Equal(t, wantOrder, reg.order)
 	}
 }
 
@@ -709,7 +719,7 @@ func TestEnumParser_IntOrConst(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, shape := enumParser{}.intOrConst("X", "_common___X", tt.schema)
+			got, shape := enumParser{}.intOrConst("X", ir.RootKey("_common___X"), tt.schema)
 			ok := shape != enumShapeNone
 			require.Equal(t, tt.wantOK, ok)
 			if tt.wantOK {
@@ -738,7 +748,10 @@ func TestTypeQueryParamEnums_IntOrConst(t *testing.T) {
 	ops := []apiOperation{{
 		Group: "index",
 		QueryParams: []apiQueryParam{
-			{ParamName: "wait_for_active_shards", GoName: "WaitForActiveShards", GoType: "string", SchemaRef: "_common___WaitForActiveShards"},
+			{
+				ParamName: "wait_for_active_shards", GoName: "WaitForActiveShards", GoType: "string",
+				SchemaRef: ir.RootKey("_common___WaitForActiveShards"),
+			},
 		},
 	}}
 
@@ -747,7 +760,7 @@ func TestTypeQueryParamEnums_IntOrConst(t *testing.T) {
 	qp := ops[0].QueryParams[0]
 	require.Equal(t, "WaitForActiveShards", qp.GoType)
 	require.True(t, qp.IsStringEnum)
-	registered, ok := reg.lookup("_common___WaitForActiveShards")
+	registered, ok := reg.lookup(ir.RootKey("_common___WaitForActiveShards"))
 	require.True(t, ok)
 	require.True(t, registered.IsAlias)
 	require.True(t, registered.HasCount)
@@ -755,8 +768,8 @@ func TestTypeQueryParamEnums_IntOrConst(t *testing.T) {
 
 	// A non-param walker does not type the schema.
 	other := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: other, spec: spec, inFlight: make(set[string]), vrange: VersionRange{}}
-	_, typed := w.resolveStringEnumConst("_common___WaitForActiveShards", schema, "index", false)
+	w := &walker{registry: other, spec: spec, inFlight: make(set[ir.SchemaKey]), vrange: VersionRange{}}
+	_, typed := w.resolveStringEnumConst(ir.RootKey("_common___WaitForActiveShards"), schema, "index", false)
 	require.False(t, typed)
 }
 
@@ -785,12 +798,12 @@ func TestTypeQueryParamEnums_ParamNamesAndDefault(t *testing.T) {
 	}
 	ops := []apiOperation{
 		{Group: "index", QueryParams: []apiQueryParam{
-			{ParamName: "refresh", GoName: "Refresh", GoType: "string", SchemaRef: "_common___Refresh"},
+			{ParamName: "refresh", GoName: "Refresh", GoType: "string", SchemaRef: ir.RootKey("_common___Refresh")},
 		}},
 		{Group: "bulk", QueryParams: []apiQueryParam{
-			{ParamName: "refresh", GoName: "Refresh", GoType: "string", SchemaRef: "_common___Refresh"},
-			{ParamName: "level", GoName: "Level", GoType: "string", SchemaRef: "_common___Level"},
-			{ParamName: "bulk_level", GoName: "BulkLevel", GoType: "string", SchemaRef: "_common___Level"},
+			{ParamName: "refresh", GoName: "Refresh", GoType: "string", SchemaRef: ir.RootKey("_common___Refresh")},
+			{ParamName: "level", GoName: "Level", GoType: "string", SchemaRef: ir.RootKey("_common___Level")},
+			{ParamName: "bulk_level", GoName: "BulkLevel", GoType: "string", SchemaRef: ir.RootKey("_common___Level")},
 		}},
 	}
 
@@ -807,7 +820,7 @@ func TestTypeQueryParamEnums_ParamNamesAndDefault(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.ref, func(t *testing.T) {
 			t.Parallel()
-			got, ok := reg.lookup(tt.ref)
+			got, ok := reg.lookup(ir.RootKey(tt.ref))
 			require.True(t, ok)
 			require.Equal(t, tt.wantParams, got.ParamNames)
 			require.Equal(t, tt.wantDefault, got.Default)
@@ -823,15 +836,15 @@ func TestAddParamName_OnlyStringEnums(t *testing.T) {
 	tests := []struct {
 		name  string
 		typ   *goType
-		ref   string
+		ref   ir.SchemaKey
 		wants []string
 	}{
 		{
-			name: "string enum records the name", ref: "r", wants: []string{"refresh"},
-			typ: &goType{Name: "Refresh", SchemaRef: "r", IsStringEnum: true},
+			name: "string enum records the name", ref: ir.RootKey("r"), wants: []string{"refresh"},
+			typ: &goType{Name: "Refresh", SchemaRef: ir.RootKey("r"), IsStringEnum: true},
 		},
-		{name: "non-enum type is left alone", typ: &goType{Name: "Hit", SchemaRef: "h"}, ref: "h"},
-		{name: "unregistered ref is ignored", ref: "missing"},
+		{name: "non-enum type is left alone", typ: &goType{Name: "Hit", SchemaRef: ir.RootKey("h")}, ref: ir.RootKey("h")},
+		{name: "unregistered ref is ignored", ref: ir.RootKey("missing")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

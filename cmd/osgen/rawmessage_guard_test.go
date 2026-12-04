@@ -68,7 +68,7 @@ func TestCollectRawMessageUses(t *testing.T) {
 
 	// sharedType builds a type that appears under multiple ops and spec.Types.
 	sharedType := func() *ir.Type {
-		return &ir.Type{Name: "Shared", SchemaRef: "_common___Shared", Fields: []ir.Field{rawField("blob", "json.RawMessage")}}
+		return &ir.Type{Name: "Shared", SchemaRef: ir.RootKey("_common___Shared"), Fields: []ir.Field{rawField("blob", "json.RawMessage")}}
 	}
 
 	tests := []struct {

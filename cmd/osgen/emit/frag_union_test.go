@@ -269,7 +269,7 @@ func TestUnionFragment_Imports(t *testing.T) {
 		"github.com/opensearch-project/opensearch-go/v5/opensearchapi")
 	crossPkgRegistry.Register(&ir.Type{
 		Name:      "FieldSort",
-		SchemaRef: "#/test/FieldSort",
+		SchemaRef: ir.RootKey("#/test/FieldSort"),
 		Scope:     ir.ScopeShared,
 	})
 
@@ -680,7 +680,7 @@ func TestUnionFragment_PluginCrossPackage(t *testing.T) {
 	t.Parallel()
 
 	reg := ir.NewTypeRegistry("opensearchapi", "github.com/opensearch-project/opensearch-go/v5/opensearchapi")
-	reg.Register(&ir.Type{Name: "FieldSort", SchemaRef: "#/test/FieldSort", Scope: ir.ScopeShared})
+	reg.Register(&ir.Type{Name: "FieldSort", SchemaRef: ir.RootKey("#/test/FieldSort"), Scope: ir.ScopeShared})
 
 	typ := &ir.Type{
 		Name: "SortUnion",

@@ -586,7 +586,7 @@ func TestBuildAPIOperation_ResponseRef(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ops, 1)
 
-	require.Equal(t, "cluster.health___HealthResponseBody", ops[0].ResponseRef)
+	require.Equal(t, ir.RootKey("cluster.health___HealthResponseBody"), ops[0].ResponseRef)
 }
 
 func TestPopulateResponseTypes(t *testing.T) {
@@ -991,7 +991,7 @@ func TestRawMessageFixes_EndToEnd(t *testing.T) {
 		op := byGroup["alias.get"]
 		require.NotNil(t, op)
 		// ResponseRef must have been resolved through the alias to the terminal.
-		require.Equal(t, "alias._common___AliasResponseBase", op.ResponseRef)
+		require.Equal(t, ir.RootKey("alias._common___AliasResponseBase"), op.ResponseRef)
 		require.NotEqual(t, ir.RespShapeRaw, op.RespShape, "response must not degrade to raw")
 		require.NotEmpty(t, op.RespFields, "aliased response struct must have fields")
 
@@ -1022,7 +1022,7 @@ func TestRawMessageFixes_EndToEnd(t *testing.T) {
 		require.Equal(t, "*RestStatus", status.GoType)
 		require.NotContains(t, status.GoType, "json.RawMessage")
 
-		enumType, ok := registry.lookup("_common___RestStatus")
+		enumType, ok := registry.lookup(ir.RootKey("_common___RestStatus"))
 		require.True(t, ok, "RestStatus enum type must be registered")
 		require.True(t, enumType.IsEnum)
 		require.Equal(t, []string{"OK", "NOT_FOUND"}, enumType.EnumValues)

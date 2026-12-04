@@ -58,7 +58,6 @@ func convertOperation(op *apiOperation) *ir.Operation {
 		IsPointerReq:      op.IsPointerReq,
 		IsNoBody:          op.IsNoBody,
 		IsPlugin:          !coreGroups[groupPrefix(op.Group)],
-		ResponseRef:       op.ResponseRef,
 		ErrorWrappers:     resolveErrorWrappers(op),
 		ErrorTypes:        op.ErrorTypes,
 		Interceptor:       interceptors[op.Group],

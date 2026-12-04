@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 // An allOf that adds nothing to its base collapses onto that base
@@ -83,13 +85,13 @@ func plannedRenames(spec *openapi3.T, registry *typeRegistry) []typeRename {
 		}
 		alias := group[0]
 
-		typ, ok := registry.lookup(target)
+		typ, ok := registry.lookup(ir.RootKey(target))
 		if !ok {
 			continue
 		}
 		// The alias must have collapsed onto this very type, not merely share a
 		// prefix: aliasRef points both refs at one *goType.
-		if aliasType, ok := registry.lookup(alias); !ok || aliasType != typ {
+		if aliasType, ok := registry.lookup(ir.RootKey(alias)); !ok || aliasType != typ {
 			continue
 		}
 
@@ -101,7 +103,7 @@ func plannedRenames(spec *openapi3.T, registry *typeRegistry) []typeRename {
 			continue
 		}
 
-		newName := schemaTypeName(alias, typ.IsResp)
+		newName := schemaTypeName(ir.RootKey(alias), typ.IsResp)
 		if newName == "" || newName == typ.Name || taken.has(newName) {
 			continue
 		}
@@ -111,11 +113,11 @@ func plannedRenames(spec *openapi3.T, registry *typeRegistry) []typeRename {
 		taken.add(newName)
 		renames = append(renames, typeRename{typ: typ, oldName: typ.Name, newName: newName})
 
-		// Types keyed under the collapsed schema (a nested union or object, keyed
-		// "<parentKey>.<field>") derived their names from the old prefix while the
-		// walk was running. Carry them along so the whole family reads from the
-		// alias rather than half from each name.
-		renames = append(renames, descendantRenames(registry, target, typ.Name, newName, taken)...)
+		// Types keyed under the collapsed schema (a nested union or object reached
+		// through one of its properties) derived their names from the old prefix
+		// while the walk was running. Carry them along so the whole family reads
+		// from the alias rather than half from each name.
+		renames = append(renames, descendantRenames(registry, ir.RootKey(target), typ.Name, newName, taken)...)
 	}
 
 	sort.Slice(renames, func(i, j int) bool { return renames[i].oldName < renames[j].oldName })
@@ -169,7 +171,7 @@ func countRefsTo(ref *openapi3.SchemaRef, key string) int {
 		return 0
 	}
 	if ref.Ref != "" {
-		if refToSchemaKey(ref.Ref) == key {
+		if refSchemaName(ref.Ref) == key {
 			return 1
 		}
 		return 0
@@ -194,16 +196,17 @@ func countRefsTo(ref *openapi3.SchemaRef, key string) int {
 
 // descendantRenames renames types the walk keyed beneath the collapsed schema.
 //
-// A nested union or object is registered under "<parentKey>.<field>", and its Go
-// name was derived from the parent's old name while the walk ran. Matching on the
-// schema KEY rather than the name prefix is essential: SearchResultJSONValue is a
-// separate spec schema that merely shares a prefix with SearchResult, and renaming
-// it as a descendant would drag an unrelated family along.
-func descendantRenames(registry *typeRegistry, targetRef, oldName, newName string, taken set[string]) []typeRename {
-	keyPrefix := targetRef + "."
+// A nested union or object reached through one of the schema's properties or
+// union branches is keyed under the schema (see ir.SchemaKey.NestedUnder), and
+// its Go name was derived from the parent's old name while the walk ran.
+// Matching on the schema KEY rather than the name prefix is essential:
+// SearchResultJSONValue is a separate spec schema that merely shares a prefix
+// with SearchResult, and renaming it as a descendant would drag an unrelated
+// family along.
+func descendantRenames(registry *typeRegistry, target ir.SchemaKey, oldName, newName string, taken set[string]) []typeRename {
 	var out []typeRename
 	for _, t := range registry.all() {
-		if t.SchemaRef == targetRef || !strings.HasPrefix(t.SchemaRef, keyPrefix) {
+		if !t.SchemaRef.NestedUnder(target) {
 			continue
 		}
 		if !strings.HasPrefix(t.Name, oldName) || t.Name == oldName {
@@ -273,7 +276,7 @@ func collapseTargetOf(schema *openapi3.Schema) (string, bool) {
 			if target != "" {
 				return "", false
 			}
-			target = refToSchemaKey(member.Ref)
+			target = refSchemaName(member.Ref)
 			continue
 		}
 		if member.Value == nil {

@@ -11,6 +11,8 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/require"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 // genericParamSchema is a schema marked as an erased type parameter, the spec's
@@ -26,7 +28,7 @@ func newOverrideWalker(schemas openapi3.Schemas) *walker {
 	return &walker{
 		registry: newTypeRegistry(opensearchAPIPkgName),
 		spec:     &openapi3.T{Components: &openapi3.Components{Schemas: schemas}},
-		inFlight: make(set[string]),
+		inFlight: make(set[ir.SchemaKey]),
 	}
 }
 
@@ -909,14 +911,14 @@ func TestResolveCollapsedBaseAliasesTheWrapper(t *testing.T) {
 	}}}
 	w := newOverrideWalker(schemas)
 
-	got, ok := w.resolveCollapsedBase(schemas[alias].Value, alias, "pkg", false)
+	got, ok := w.resolveCollapsedBase(schemas[alias].Value, ir.RootKey(alias), "pkg", false)
 
 	require.True(t, ok)
 	require.Equal(t, "PkgBase", got, "the emitted type keeps the base's own name")
 
-	baseType, found := w.registry.lookup(base)
+	baseType, found := w.registry.lookup(ir.RootKey(base))
 	require.True(t, found)
-	aliasType, found := w.registry.lookup(alias)
+	aliasType, found := w.registry.lookup(ir.RootKey(alias))
 	require.True(t, found, "the wrapper's ref must still resolve to a registered type")
 	require.Same(t, baseType, aliasType)
 	require.Len(t, w.registry.all(), 1, "the wrapper must not be emitted as its own type")
@@ -959,7 +961,7 @@ func TestResolveCollapsedBaseDeclines(t *testing.T) {
 		{
 			name:   "a base already being walked would recurse",
 			schema: aliasSchema(base),
-			setup:  func(w *walker) { w.inFlight.add(base) },
+			setup:  func(w *walker) { w.inFlight.add(ir.RootKey(base)) },
 		},
 		{
 			name:   "a base absent from the spec cannot be resolved",
@@ -982,11 +984,11 @@ func TestResolveCollapsedBaseDeclines(t *testing.T) {
 				tt.setup(w)
 			}
 
-			got, ok := w.resolveCollapsedBase(tt.schema, alias, "pkg", tt.isRespBody)
+			got, ok := w.resolveCollapsedBase(tt.schema, ir.RootKey(alias), "pkg", tt.isRespBody)
 
 			require.False(t, ok)
 			require.Empty(t, got)
-			_, aliased := w.registry.lookup(alias)
+			_, aliased := w.registry.lookup(ir.RootKey(alias))
 			require.False(t, aliased, "a declined collapse must not alias the wrapper's ref")
 		})
 	}

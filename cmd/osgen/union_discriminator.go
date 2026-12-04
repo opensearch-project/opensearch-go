@@ -119,7 +119,7 @@ func resolveDiscriminatorConst(ref *openapi3.SchemaRef, prop string, visited set
 	if ref == nil {
 		return "", false
 	}
-	if key := refToSchemaKey(ref.Ref); key != "" {
+	if key := refSchemaName(ref.Ref); key != "" {
 		if visited.has(key) {
 			return "", false
 		}

@@ -32,7 +32,7 @@ const goTypeRawMessage = "json.RawMessage"
 type walker struct {
 	registry *typeRegistry
 	spec     *openapi3.T
-	inFlight set[string] // cycle detection
+	inFlight set[ir.SchemaKey] // cycle detection
 	vrange   VersionRange
 
 	// excludedFields collects properties dropped by the version-range
@@ -57,7 +57,7 @@ type walker struct {
 // walkSchema resolves a SchemaRef and returns the Go type expression.
 // For named schemas it registers a goType; for inline schemas it returns
 // a primitive or composite type string.
-func (w *walker) walkSchema(ref *openapi3.SchemaRef, schemaKey, group string, isRespBody bool) string {
+func (w *walker) walkSchema(ref *openapi3.SchemaRef, schemaKey ir.SchemaKey, group string, isRespBody bool) string {
 	if ref == nil {
 		return goTypeRawMessage
 	}
@@ -75,11 +75,12 @@ func (w *walker) walkSchema(ref *openapi3.SchemaRef, schemaKey, group string, is
 
 // walkRef resolves a $ref schema, including alias/cycle detection and the
 // special-case for parent-scoped oneOf/anyOf unions.
-func (w *walker) walkRef(ref *openapi3.SchemaRef, schemaKey, group string, isRespBody bool) string {
-	key := refToSchemaKey(ref.Ref)
-	if goType, ok := isScalarAlias(key); ok {
+func (w *walker) walkRef(ref *openapi3.SchemaRef, schemaKey ir.SchemaKey, group string, isRespBody bool) string {
+	name := refSchemaName(ref.Ref)
+	if goType, ok := isScalarAlias(name); ok {
 		return goType
 	}
+	key := ir.RootKey(name)
 	if existing, ok := w.registry.lookup(key); ok {
 		return existing.Name
 	}
@@ -87,8 +88,8 @@ func (w *walker) walkRef(ref *openapi3.SchemaRef, schemaKey, group string, isRes
 		return schemaTypeName(key, false)
 	}
 
-	if name, ok := w.resolveStringEnumConst(key, ref.Value, group, false); ok {
-		return name
+	if enumName, ok := w.resolveStringEnumConst(key, ref.Value, group, false); ok {
+		return enumName
 	}
 
 	if resolved, ok := w.resolveRefUnion(ref, schemaKey, group); ok {
@@ -120,7 +121,7 @@ func (w *walker) walkRef(ref *openapi3.SchemaRef, schemaKey, group string, isRes
 // tasks.list bug: see TestWalkerRefUnionNameCollision). Both operands of that
 // parent-name check matter, because for non-_common keys the resp-body and
 // non-resp-body name forms differ.
-func (w *walker) resolveRefUnion(ref *openapi3.SchemaRef, schemaKey, group string) (string, bool) {
+func (w *walker) resolveRefUnion(ref *openapi3.SchemaRef, schemaKey ir.SchemaKey, group string) (string, bool) {
 	if ref.Value == nil || len(ref.Value.Properties) != 0 {
 		return "", false
 	}
@@ -131,8 +132,8 @@ func (w *walker) resolveRefUnion(ref *openapi3.SchemaRef, schemaKey, group strin
 		return resolvedGoType, true
 	}
 
-	unionKey := refToSchemaKey(ref.Ref)
-	if unionKey == "" || w.nameTakenByOtherSchema(unionKey) {
+	unionKey := refKey(ref.Ref)
+	if unionKey.IsZero() || w.nameTakenByOtherSchema(unionKey) {
 		unionKey = w.parentScopedUnionKey(ref, schemaKey)
 	}
 	return w.resolveUnionType(ref.Value, unionKey, group), true
@@ -142,7 +143,7 @@ func (w *walker) resolveRefUnion(ref *openapi3.SchemaRef, schemaKey, group strin
 // already registered to a different schema ref. Registering under a taken name is
 // dropped by the registry (see typeRegistry.register), which would degrade the
 // union to json.RawMessage, so the caller keys it differently instead.
-func (w *walker) nameTakenByOtherSchema(unionKey string) bool {
+func (w *walker) nameTakenByOtherSchema(unionKey ir.SchemaKey) bool {
 	existing, ok := w.registry.lookupByName(schemaTypeName(unionKey, false))
 	return ok && existing.SchemaRef != unionKey
 }
@@ -154,23 +155,24 @@ func (w *walker) nameTakenByOtherSchema(unionKey string) bool {
 // That collision is the case resolveRefUnion's doc comment calls out: the union
 // registers first, the parent struct's name is then already taken, and the parent
 // is silently dropped -- degrading the whole parent response to json.RawMessage.
-func (w *walker) parentScopedUnionKey(ref *openapi3.SchemaRef, schemaKey string) string {
-	dot := strings.LastIndexByte(schemaKey, '.')
-	if dot < 0 {
+//
+// A root key has no parent to be scoped under and is returned as it is.
+func (w *walker) parentScopedUnionKey(ref *openapi3.SchemaRef, schemaKey ir.SchemaKey) ir.SchemaKey {
+	parentKey, ok := schemaKey.Parent()
+	if !ok {
 		return schemaKey
 	}
-	parentKey := schemaKey[:dot]
 	unionName := schemaTypeName(schemaKey, false)
 	if unionName != schemaTypeName(parentKey, false) && unionName != schemaTypeName(parentKey, true) {
 		return schemaKey
 	}
-	if k := refToSchemaKey(ref.Ref); k != "" {
+	if k := refKey(ref.Ref); !k.IsZero() {
 		return k
 	}
 	return schemaKey
 }
 
-func (w *walker) resolveNamedSchema(key string, schema *openapi3.Schema, group string, isRespBody bool) string {
+func (w *walker) resolveNamedSchema(key ir.SchemaKey, schema *openapi3.Schema, group string, isRespBody bool) string {
 	if schema != nil && extensionBool(schema.Extensions, extGenericTypeParam) {
 		return goTypeRawMessage
 	}
@@ -202,7 +204,7 @@ func (w *walker) resolveNamedSchema(key string, schema *openapi3.Schema, group s
 	// that triggered the traversal. This prevents cross-package misrouting
 	// when schema A references schema B from a different group.
 	ownerGroup := group
-	if g := schemaGroup(key); g != "" {
+	if g := key.Group(); g != "" {
 		ownerGroup = g
 	}
 
@@ -223,13 +225,10 @@ func (w *walker) resolveNamedSchema(key string, schema *openapi3.Schema, group s
 		t.ExtraKeys = w.extraKeysFor(schema, t.Fields, key, group)
 	}
 
-	if registered, ok := w.registry.register(t); ok {
-		return registered.Name
-	}
-	return name
+	return w.registry.registeredName(t)
 }
 
-func (w *walker) resolveInlineSchema(schema *openapi3.Schema, schemaKey, group string, isRespBody bool) string {
+func (w *walker) resolveInlineSchema(schema *openapi3.Schema, schemaKey ir.SchemaKey, group string, isRespBody bool) string {
 	// allOf: flatten into a single struct, unless the merge is really a narrowed
 	// union (see narrowedUnionMember), in which case the narrowing member is the
 	// only informative one and a struct merge would discard it.
@@ -279,7 +278,7 @@ func (w *walker) resolveInlineSchema(schema *openapi3.Schema, schemaKey, group s
 	if schema.Type.Is(openapi3.TypeArray) {
 		elemType := goTypeRawMessage
 		if schema.Items != nil {
-			elemType = w.walkSchema(schema.Items, schemaKey+"Item", group, false)
+			elemType = w.walkSchema(schema.Items, schemaKey.Item(), group, false)
 		}
 		return "[]" + elemType
 	}
@@ -299,10 +298,10 @@ func (w *walker) resolveInlineSchema(schema *openapi3.Schema, schemaKey, group s
 	return goTypeRawMessage
 }
 
-func (w *walker) resolveObjectSchema(schema *openapi3.Schema, schemaKey, group string, isRespBody bool) string {
+func (w *walker) resolveObjectSchema(schema *openapi3.Schema, schemaKey ir.SchemaKey, group string, isRespBody bool) string {
 	// map type: additionalProperties without named properties.
 	if schema.AdditionalProperties.Schema != nil && len(schema.Properties) == 0 {
-		valType := w.walkSchema(schema.AdditionalProperties.Schema, schemaKey+"Value", group, false)
+		valType := w.walkSchema(schema.AdditionalProperties.Schema, schemaKey.Value(), group, false)
 		return "map[string]" + valType
 	}
 
@@ -320,10 +319,7 @@ func (w *walker) resolveObjectSchema(schema *openapi3.Schema, schemaKey, group s
 			Comment:   schema.Description,
 		}
 		t.ExtraKeys = w.extraKeysFor(schema, t.Fields, schemaKey, group)
-		if registered, ok := w.registry.register(t); ok {
-			return registered.Name
-		}
-		return name
+		return w.registry.registeredName(t)
 	}
 
 	// Empty object or additionalProperties: true.
@@ -334,7 +330,7 @@ func (w *walker) resolveObjectSchema(schema *openapi3.Schema, schemaKey, group s
 	return goTypeRawMessage
 }
 
-func (w *walker) resolveAllOf(schema *openapi3.Schema, schemaKey, group string, isRespBody bool) string {
+func (w *walker) resolveAllOf(schema *openapi3.Schema, schemaKey ir.SchemaKey, group string, isRespBody bool) string {
 	// An allOf that adds nothing to its base describes the same shape as the base:
 	// resolve to it rather than emitting a wrapper that only embeds it.
 	if got, ok := w.resolveCollapsedBase(schema, schemaKey, group, isRespBody); ok {
@@ -386,10 +382,7 @@ func (w *walker) resolveAllOf(schema *openapi3.Schema, schemaKey, group string, 
 
 	t.ExtraKeys = w.extraKeysFor(schema, t.Fields, schemaKey, group)
 
-	if registered, ok := w.registry.register(t); ok {
-		return registered.Name
-	}
-	return name
+	return w.registry.registeredName(t)
 }
 
 // fieldKeyedSchemas lists the spec schemas that get a Fields map for their
@@ -399,8 +392,8 @@ func (w *walker) resolveAllOf(schema *openapi3.Schema, schemaKey, group string, 
 // not match is kept as raw JSON.
 //
 //nolint:gochecknoglobals // const-ish read-only lookup table
-var fieldKeyedSchemas = set[string]{
-	"_common.query_dsl___TermsQuery": {},
+var fieldKeyedSchemas = set[ir.SchemaKey]{
+	ir.RootKey("_common.query_dsl___TermsQuery"): {},
 }
 
 // extraKeysFor returns the open-keyed map a struct needs beside its fixed fields.
@@ -411,7 +404,7 @@ var fieldKeyedSchemas = set[string]{
 // unevaluatedProperties references aggregateSchemaRef (see aggregateExtraKeys),
 // which needs neither the allowlist nor propertyNames. A schema with no fixed
 // fields is a plain map type and gets neither.
-func (w *walker) extraKeysFor(schema *openapi3.Schema, fields []goField, key, group string) *extraKeys {
+func (w *walker) extraKeysFor(schema *openapi3.Schema, fields []goField, key ir.SchemaKey, group string) *extraKeys {
 	if len(fields) == 0 {
 		return nil
 	}
@@ -441,7 +434,7 @@ func (w *walker) extraKeysFor(schema *openapi3.Schema, fields []goField, key, gr
 		if taken.has(goName) {
 			goName = "ExtraFields"
 		}
-		valueType := w.walkSchema(c.AdditionalProperties.Schema, key+"Value", group, false)
+		valueType := w.walkSchema(c.AdditionalProperties.Schema, key.Value(), group, false)
 		vt, _ := w.registry.lookupByName(valueType)
 		return &extraKeys{
 			GoName:    goName,
@@ -472,7 +465,7 @@ func (w *walker) aggregateExtraKeys(schema *openapi3.Schema, fields []goField) *
 	}
 	return &extraKeys{
 		GoName:    "Aggregations",
-		ValueType: schemaTypeName(refToSchemaKey(aggregateSchemaRef), false),
+		ValueType: schemaTypeName(refKey(aggregateSchemaRef), false),
 		Known:     w.knownKeys(fields),
 		KeyTitle:  "aggregation",
 		RawValue:  true,
@@ -501,7 +494,7 @@ func (w *walker) knownKeys(fields []goField) []string {
 // walkProperties iterates the properties of a schema and returns the
 // corresponding goField slice. parentTypeName and isRespBody are used to
 // qualify version-filter exclusions for breadcrumb rendering.
-func (w *walker) walkProperties(schema *openapi3.Schema, parentKey, group, parentTypeName string, isRespBody bool) []goField {
+func (w *walker) walkProperties(schema *openapi3.Schema, parentKey ir.SchemaKey, group, parentTypeName string, isRespBody bool) []goField {
 	if len(schema.Properties) == 0 {
 		return nil
 	}
@@ -562,7 +555,7 @@ func (w *walker) walkProperties(schema *openapi3.Schema, parentKey, group, paren
 	fields := make([]goField, 0, len(schema.Properties))
 	for _, name := range names {
 		propRef := schema.Properties[name]
-		childKey := parentKey + "." + name
+		childKey := parentKey.Property(name)
 		goType := w.walkSchema(propRef, childKey, group, false)
 
 		isRequired := required[name]
@@ -639,14 +632,20 @@ func (w *walker) walkProperties(schema *openapi3.Schema, parentKey, group, paren
 	return fields
 }
 
-// refToSchemaKey extracts the schema key from a $ref string.
+// refSchemaName extracts the component schema name from a $ref string.
 // e.g. "#/components/schemas/_common___ShardStatistics" -> "_common___ShardStatistics"
-func refToSchemaKey(ref string) string {
+func refSchemaName(ref string) string {
 	const prefix = "#/components/schemas/"
 	if strings.HasPrefix(ref, prefix) {
 		return ref[len(prefix):]
 	}
 	return ""
+}
+
+// refKey returns the root key of the component schema a $ref string names, or
+// the zero key for a ref that names none.
+func refKey(ref string) ir.SchemaKey {
+	return ir.RootKey(refSchemaName(ref))
 }
 
 // resolveSchemaAlias follows a chain of bare-$ref alias component schemas to the
@@ -672,7 +671,7 @@ func resolveSchemaAlias(key string, spec *openapi3.T) string {
 		if !ok || sr.Ref == "" {
 			return key
 		}
-		next := refToSchemaKey(sr.Ref)
+		next := refSchemaName(sr.Ref)
 		if next == "" {
 			return key
 		}
@@ -682,21 +681,14 @@ func resolveSchemaAlias(key string, spec *openapi3.T) string {
 
 // isSharedSchema returns true if the schema key belongs to a shared namespace
 // (_common___, _common.X___, or group._common___) that should be emitted to
-// types_gen.go.
-func isSharedSchema(key string) bool {
-	if strings.HasPrefix(key, "_common") {
-		if strings.HasPrefix(key, "_common___") {
-			return true
-		}
-		if idx := indexTripleUnderscore(key); idx >= 0 {
-			return true
-		}
+// types_gen.go. The namespace is the group of the key's root.
+func isSharedSchema(key ir.SchemaKey) bool {
+	group := key.Group()
+	if group == "" {
+		return false
 	}
-	if idx := indexTripleUnderscore(key); idx >= 0 {
-		group := key[:idx]
-		return strings.HasSuffix(group, "._common")
-	}
-	return false
+
+	return strings.HasPrefix(group, "_common") || strings.HasSuffix(group, "._common")
 }
 
 // isCollectionType returns true if the Go type is a slice or map (should
@@ -727,7 +719,7 @@ func (w *walker) resolveStringEnum(schema *openapi3.Schema, group string) (strin
 
 	// Key the enum by its Go name under _common so it is shared (emitted once
 	// in types_gen.go) and deduplicated across all referencing fields.
-	key := "_common___" + name
+	key := ir.RootKey("_common___" + name)
 	if existing, ok := w.registry.lookup(key); ok {
 		// Two schemas sharing an x-enum-name must declare the same value set;
 		// otherwise the second field would silently adopt the first enum's
@@ -769,7 +761,7 @@ func (w *walker) resolveOpaqueString(schema *openapi3.Schema, group string) (str
 	if !token.IsIdentifier(name) {
 		panic(fmt.Sprintf("resolveOpaqueString: %s value %q is not a valid Go identifier", extTypeName, name))
 	}
-	key := "_common___" + name
+	key := ir.RootKey("_common___" + name)
 	if existing, ok := w.registry.lookup(key); ok {
 		return existing.Name, true
 	}
@@ -804,7 +796,7 @@ func (w *walker) resolveOpaqueString(schema *openapi3.Schema, group string) (str
 // compile-time typo/drift detection, since an alias accepts any string. This
 // differs from resolveStringEnum's closed int-backed enum, which rejects
 // unknown wire values.
-func (w *walker) resolveStringEnumConst(key string, schema *openapi3.Schema, group string, forceAlias bool) (string, bool) {
+func (w *walker) resolveStringEnumConst(key ir.SchemaKey, schema *openapi3.Schema, group string, forceAlias bool) (string, bool) {
 	name := schemaTypeName(key, false)
 	p := enumParser{vr: w.vrange, deny: stringEnumDenyList, warnW: os.Stderr}
 	parse := p.constOneOf
@@ -1013,7 +1005,7 @@ func isNullableSchema(ref *openapi3.SchemaRef) bool {
 // embedding $refs and inlining inline properties. Otherwise it walks
 // properties directly. parentTypeName and isRespBody are forwarded to
 // walkProperties for breadcrumb qualification.
-func (w *walker) collectFields(schema *openapi3.Schema, key, group, parentTypeName string, isRespBody bool) []goField {
+func (w *walker) collectFields(schema *openapi3.Schema, key ir.SchemaKey, group, parentTypeName string, isRespBody bool) []goField {
 	if len(schema.AllOf) == 0 || len(schema.Properties) != 0 {
 		return w.walkProperties(schema, key, group, parentTypeName, isRespBody)
 	}
@@ -1046,7 +1038,7 @@ func (w *walker) collectFields(schema *openapi3.Schema, key, group, parentTypeNa
 // to the Go type it was first declared with. Two declarations must agree on the
 // type, pointer aside: the struct holds one field per name, and keeping the first
 // would silently drop the other's shape.
-func appendMergedField(fields []goField, seen map[string]string, f goField, key string) []goField {
+func appendMergedField(fields []goField, seen map[string]string, f goField, key ir.SchemaKey) []goField {
 	prev, ok := seen[f.JSONName]
 	if !ok {
 		seen[f.JSONName] = f.GoType
@@ -1067,7 +1059,7 @@ func appendMergedField(fields []goField, seen map[string]string, f goField, key 
 // Aggregation, {oneOf: [AdjacencyMatrixAggregation, ...]}]. Only one branch is
 // present on the wire, so a field required within its branch is still optional
 // on the merged struct.
-func (w *walker) allOfMemberFields(member *openapi3.Schema, key, group, parentTypeName string, isRespBody bool) []goField {
+func (w *walker) allOfMemberFields(member *openapi3.Schema, key ir.SchemaKey, group, parentTypeName string, isRespBody bool) []goField {
 	fields := w.walkProperties(member, key, group, parentTypeName, isRespBody)
 	for _, branch := range unionBranches(member) {
 		for _, f := range w.branchFields(branch, key, group, parentTypeName, isRespBody, make(set[string])) {
@@ -1083,9 +1075,11 @@ func (w *walker) allOfMemberFields(member *openapi3.Schema, key, group, parentTy
 // schema's own key, so inline types nested in them resolve to the same registered
 // types as when the referenced schema is walked directly. visited is
 // walkAllOfChain's.
-func (w *walker) branchFields(ref *openapi3.SchemaRef, key, group, parentTypeName string, isRespBody bool, visited set[string]) []goField {
+func (w *walker) branchFields(
+	ref *openapi3.SchemaRef, key ir.SchemaKey, group, parentTypeName string, isRespBody bool, visited set[string],
+) []goField {
 	var fields []goField
-	w.walkAllOfChain(ref, key, visited, func(key string, s *openapi3.Schema) bool {
+	w.walkAllOfChain(ref, key, visited, func(key ir.SchemaKey, s *openapi3.Schema) bool {
 		fields = append(fields, w.walkProperties(s, key, group, parentTypeName, isRespBody)...)
 		for _, branch := range unionBranches(s) {
 			fields = append(fields, w.branchFields(branch, key, group, parentTypeName, isRespBody, visited)...)
@@ -1100,7 +1094,7 @@ func (w *walker) branchFields(ref *openapi3.SchemaRef, key, group, parentTypeNam
 // struct contributes a field.
 func (w *walker) branchesDeclareProperties(s *openapi3.Schema, visited set[string]) bool {
 	for _, branch := range unionBranches(s) {
-		declares := w.walkAllOfChain(branch, "", visited, func(_ string, b *openapi3.Schema) bool {
+		declares := w.walkAllOfChain(branch, ir.SchemaKey{}, visited, func(_ ir.SchemaKey, b *openapi3.Schema) bool {
 			return len(b.Properties) > 0 || w.branchesDeclareProperties(b, visited)
 		})
 		if declares {
@@ -1129,7 +1123,7 @@ func optionalField(f goField) goField {
 // resolvePropertylessSchema returns a Go type expression for schemas that
 // have no explicit properties: primitives, arrays, and additional-properties
 // maps. Response bodies and allOf-merged schemas fall through (return false).
-func (w *walker) resolvePropertylessSchema(schema *openapi3.Schema, key, group string, isRespBody bool) (string, bool) {
+func (w *walker) resolvePropertylessSchema(schema *openapi3.Schema, key ir.SchemaKey, group string, isRespBody bool) (string, bool) {
 	if schema == nil || len(schema.Properties) != 0 {
 		return "", false
 	}
@@ -1154,12 +1148,12 @@ func (w *walker) resolvePropertylessSchema(schema *openapi3.Schema, key, group s
 	if schema.Type != nil && schema.Type.Is(openapi3.TypeArray) {
 		elemType := goTypeRawMessage
 		if schema.Items != nil {
-			elemType = w.walkSchema(schema.Items, key+"Item", group, false)
+			elemType = w.walkSchema(schema.Items, key.Item(), group, false)
 		}
 		return "[]" + elemType, true
 	}
 	if schema.AdditionalProperties.Schema != nil {
-		valType := w.walkSchema(schema.AdditionalProperties.Schema, key+"Value", group, false)
+		valType := w.walkSchema(schema.AdditionalProperties.Schema, key.Value(), group, false)
 		return "map[string]" + valType, true
 	}
 	if schema.AdditionalProperties.Has != nil && *schema.AdditionalProperties.Has {

@@ -257,7 +257,7 @@ func TestParamsFragment_EnumLink(t *testing.T) {
 	t.Parallel()
 
 	reg := ir.NewTypeRegistry(ir.DefaultCorePkgName, "example.com/core")
-	_, ok := reg.Register(&ir.Type{Name: "Refresh", SchemaRef: "r", Kind: ir.TypeStringEnum, Scope: ir.ScopeShared})
+	_, ok := reg.Register(&ir.Type{Name: "Refresh", SchemaRef: ir.RootKey("r"), Kind: ir.TypeStringEnum, Scope: ir.ScopeShared})
 	require.True(t, ok)
 
 	tests := []struct {
