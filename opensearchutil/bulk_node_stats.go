@@ -30,6 +30,11 @@ type BulkTargetStats struct {
 	// HeldBytes is everything the bulk client holds for the node: open buffers, queued
 	// buffers and requests out (GAUGE, bytes).
 	HeldBytes uint64
+	// HoldWindow is the most the bulk client lets itself hold for the node before
+	// Add waits for the node to drain some of it: its congestion window on held
+	// bytes, which a 429, or buffers queued longer than a request to the node takes,
+	// halves (GAUGE, bytes). It is MaxMemoryBytes until the node has shown a queue.
+	HoldWindow uint64
 	// NumRejections counts the node's requests answered with a 429 (COUNTER,
 	// requests).
 	NumRejections uint64
@@ -49,6 +54,7 @@ type BulkTargetStats struct {
 // the scheduler changes the field, and loaded without it.
 type nodeAtomicStats struct {
 	inflight, queued, flightBytes atomic.Int64
+	holdWindow                    atomic.Int64
 	rejections                    atomic.Uint64
 	window, bufferSize, slowdown  atomic.Uint64
 }
@@ -59,6 +65,9 @@ func (ns *nodeState) storeStats() {
 	ns.stats.inflight.Store(int64(ns.inflight))
 	ns.stats.queued.Store(int64(ns.queued))
 	ns.stats.flightBytes.Store(ns.flightBytes)
+	if ns.hold != nil {
+		ns.stats.holdWindow.Store(ns.hold.cwnd)
+	}
 	ns.stats.window.Store(math.Float64bits(ns.windowBytes.SizeRatio()))
 	ns.stats.bufferSize.Store(math.Float64bits(ns.bufferFrac))
 	ns.stats.slowdown.Store(math.Float64bits(ns.slowdown))
@@ -72,6 +81,7 @@ func (ns *nodeState) loadStats() BulkTargetStats {
 		InFlightBytes:    uint64(max(ns.stats.flightBytes.Load(), 0)),
 		QueuedBuffers:    uint64(max(ns.stats.queued.Load(), 0)),
 		HeldBytes:        uint64(max(ns.held.Load(), 0)),
+		HoldWindow:       uint64(max(ns.stats.holdWindow.Load(), 0)),
 		NumRejections:    ns.stats.rejections.Load(),
 		Window:           math.Float64frombits(ns.stats.window.Load()),
 		BufferSize:       math.Float64frombits(ns.stats.bufferSize.Load()),

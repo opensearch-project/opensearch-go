@@ -75,6 +75,16 @@ together, and leaves one of them to the other nodes when there are several. The 
 window that the transport tracks for each node, which moves once per statistics poll, is a signal,
 not a limit: it chooses the node for documents that belong to no shard.
 
+MaxMemoryBytes bounds what the bulk client holds for every node together, for the process's sake.
+Within it, each node has a hold window: a congestion window, in TCP's terms, on the bytes held for
+the node, in its open buffers, its queued buffers and its requests out. An Add for a node that holds
+its window waits for the node to drain, so the documents taken for a node follow how fast it
+drains them, and a document waits for its node's short queue, not for all of MaxMemoryBytes to
+drain. The window starts at MaxMemoryBytes and is halved by a 429, or by a buffer that waited in the
+bulk client longer than a request to the node takes; it grows back by a buffer for each window's
+worth of bytes the node accepts. A shard with no buffer waiting to be sent is not held to it.
+[TargetFixed] keeps it at MaxMemoryBytes.
+
 An operator can override those settings without a code change, through environment variables read
 when the bulk client is built. A variable that is set and valid wins over the code:
 

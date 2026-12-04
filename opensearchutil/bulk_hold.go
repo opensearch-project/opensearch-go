@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The OpenSearch Contributors require contributions made to
+// this file be licensed under the Apache-2.0 license or a
+// compatible open source license.
+
+package opensearchutil
+
+import "time"
+
+// holdWindow is a congestion window, in bytes, on what the bulk client holds for one
+// node: its open buffers, the sealed buffers waiting to be sent, and the requests
+// out to it. Add waits on it for a document bound for the node, so the documents the
+// bulk client takes for a node follow how fast the node drains them, and
+// MaxMemoryBytes is left as the ceiling of what every node holds together, for the
+// process's sake.
+//
+// Bytes held past what is out to the node and what its shards are filling only
+// queue in the bulk client, adding to every document's time from Add to its
+// callback and nothing to throughput: the bufferbloat of a network whose buffers
+// are larger than its bandwidth-delay product. The window keeps that queue short in
+// TCP's terms (RFC 5681), with two congestion signals:
+//
+//   - a 429 from the node, the analog of a lost segment: the node itself is full;
+//   - a sealed buffer whose sojourn in the bulk client, from sealing to sending, was
+//     longer than srtt, the smoothed time a request to the node takes: the queue
+//     here has grown past what keeps the requests out busy, as CoDel reads a
+//     packet's sojourn time. Only time spent queued is read, not the request's own
+//     latency, so a node that is slow, or far away, keeps its window.
+//
+// The window starts at maxCwnd, MaxMemoryBytes, where it holds back nothing that
+// MaxMemoryBytes would not, so that no node is held back before it has shown what
+// it drains. Either signal sets cwnd to half of what is held, and never below
+// minCwnd, two full buffers: one out and one filling. As NewReno does (RFC 6582),
+// it does not reduce the window again until the node has accepted the bytes held
+// when it last did, which that reduction already answered. Otherwise it is in
+// congestion avoidance, with appropriate byte counting (RFC 3465): cwnd grows by
+// mss, one full buffer, for each cwnd of bytes the node accepts.
+//
+// A shard with no sealed buffer waiting is not held to the window, so that each
+// shard may go on filling a buffer while its request is out, whatever the others on
+// its node hold; see scheduler.nodeAdmits. It is not safe for concurrent use; the
+// scheduler's lock guards it.
+type holdWindow struct {
+	cwnd, minCwnd, maxCwnd int64
+	// mss is a full buffer, the most one request carries.
+	mss int64
+	// bytesAcked counts the bytes accepted towards the next mss of growth.
+	bytesAcked int64
+	// acked is every byte the node has accepted, and recover what acked must reach
+	// before the window is reduced again.
+	acked, recover int64
+	// srtt is the smoothed time a request to the node takes; 0 until a request has
+	// been answered.
+	srtt time.Duration
+}
+
+// newHoldWindow returns a window that starts at maxCwnd and is kept between two of
+// mss and maxCwnd.
+func newHoldWindow(mss, maxCwnd int64) *holdWindow {
+	return &holdWindow{cwnd: maxCwnd, minCwnd: min(2*mss, maxCwnd), maxCwnd: maxCwnd, mss: mss}
+}
+
+// fixed reports whether the window never changes: its floor is its ceiling.
+func (w *holdWindow) fixed() bool {
+	return w.minCwnd >= w.maxCwnd
+}
+
+// admits reports whether n more bytes may be held for a node that holds held now.
+// A window wide open admits anything, and leaves MaxMemoryBytes to hold Add back,
+// as it does with its allowances for a shard that holds nothing; a node that holds
+// nothing always takes one item, whatever its size.
+func (w *holdWindow) admits(held, n int64) bool {
+	return w.cwnd >= w.maxCwnd || held <= 0 || held+n <= w.cwnd
+}
+
+// ack records that the node accepted a request of n bytes that took rtt, after it
+// waited sojourn in the bulk client, while held bytes were held for the node. It
+// reports whether the window was reduced.
+func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held int64) bool {
+	if rtt > 0 {
+		if w.srtt == 0 {
+			w.srtt = rtt
+		} else {
+			w.srtt = time.Duration(smooth(float64(w.srtt), float64(rtt)))
+		}
+	}
+
+	n = max(n, 0)
+	w.acked += n
+	if w.fixed() {
+		return false
+	}
+	if w.srtt > 0 && sojourn > w.srtt && w.reduce(held) {
+		return true
+	}
+
+	w.bytesAcked += n
+	if w.bytesAcked >= w.cwnd {
+		w.bytesAcked -= w.cwnd
+		w.cwnd = min(w.maxCwnd, w.cwnd+w.mss)
+	}
+
+	return false
+}
+
+// rejected records that the node answered a request with a 429 while held bytes
+// were held for it, and reports whether the window was reduced.
+func (w *holdWindow) rejected(held int64) bool {
+	return w.reduce(held)
+}
+
+// reduce sets the window to half of what is held, and no lower than minCwnd,
+// unless the node has not yet accepted what was held when it was last reduced. A
+// fixed window never changes.
+func (w *holdWindow) reduce(held int64) bool {
+	if w.fixed() || w.acked < w.recover {
+		return false
+	}
+
+	w.cwnd = max(w.minCwnd, min(held, w.cwnd)/2)
+	w.bytesAcked = 0
+	w.recover = w.acked + held
+
+	return true
+}

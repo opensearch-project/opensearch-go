@@ -371,6 +371,14 @@ type BulkIndexerConfig struct {
 	// stalled cluster therefore slows the caller down instead of growing the
 	// bulk client's memory. An item larger than the whole limit is let through alone.
 	//
+	// MaxMemoryBytes is the ceiling, not where the bulk client runs: within it, each
+	// node has a hold window on what is held for it, which a 429 from the node, or a
+	// buffer that waited in the bulk client longer than a request to the node takes,
+	// halves, and which grows back as the node accepts requests. An Add for a node
+	// that holds its window waits for the node to drain, so a document waits behind
+	// its node's queue, not behind all the memory the limit allows. See
+	// BulkTargetStats.HoldWindow.
+	//
 	// The limit is shared among shards. While other shards are waiting for room, a
 	// shard holds no more than an even share of it, so a shard whose requests are
 	// slow makes only the callers adding to it wait; while nobody else is waiting, a
@@ -1265,6 +1273,23 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 				continue
 			}
 		}
+		if ss, ns := bi.sched.target(key, node); !bi.sched.nodeAdmits(ss, ns, held) {
+			// The node holds what its hold window allows. The item gives back the
+			// job's memory, so that it holds none of it for a node that is not
+			// draining, and waits for the node to hold less.
+			room := bi.sched.waitRoom(ns)
+			bi.sched.Unlock()
+			bi.budget.release(budgetKey, held)
+			if err := bi.waitNodeRoom(ctx, room); err != nil {
+				if bi.canceled() && errors.Is(err, errBudgetStopped) {
+					return bi.refuse(ctx, item, ErrBulkClientCanceled)
+				}
+
+				return bi.addFailed(ctx, err)
+			}
+
+			continue
+		}
 		bi.sched.add(item, size, held, key, node, bi.orderKeyFor(item))
 		bi.sched.Unlock()
 
@@ -2027,6 +2052,34 @@ func (w *worker) sendBuffer(b *buffer) {
 	whenAllIdle(bufs, func() { releaseLentBodies(lent) })
 
 	bi.sched.complete(b, makeFlushResult(w.node, w.sent, w.busy, w), err)
+}
+
+// waitNodeRoom waits for room to close, which it does when the node an Add waits
+// on holds less. The wait counts as one of Add's waits for memory, in the
+// statistics and for OnAddBlocked. It fails with ctx's error when ctx ends first,
+// and with errBudgetStopped when the bulk client is stopped or canceled first.
+func (bi *bulkClient) waitNodeRoom(ctx context.Context, room <-chan struct{}) error {
+	b := bi.budget
+	b.blocked.Add(1)
+	start := b.now()
+	defer func() {
+		waited := b.now().Sub(start)
+		b.blockedTime.Add(int64(waited))
+		if b.onUnblock != nil {
+			b.onUnblock(ctx, waited)
+		}
+	}()
+
+	select {
+	case <-room:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-bi.workersDone():
+		return errBudgetStopped
+	case <-b.halt:
+		return errBudgetStopped
+	}
 }
 
 // releaseLent returns the documents lent to the bulk client to their owners.

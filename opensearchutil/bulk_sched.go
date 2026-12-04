@@ -79,6 +79,10 @@ type buffer struct {
 
 	sealed     bool
 	dispatched bool
+	// sealedAt is when the buffer was sealed, and queued how long it then waited in
+	// the bulk client before it was sent, which the node's hold window reads.
+	sealedAt time.Time
+	queued   time.Duration
 	// reductionsAtSend is the node's byte window's NumReductions when the buffer was
 	// sent, so that a rejection of a request sent before a reduction does not shrink
 	// the window again.
@@ -167,8 +171,11 @@ type nodeState struct {
 	// opens are the node's open buffers.
 	opens map[*buffer]struct{}
 	// held is everything held for the node, in open buffers, queued, and in
-	// requests out.
+	// requests out, and hold how much it may be; see holdWindow. room, when not nil,
+	// is closed when held falls, to wake the Adds waiting for the node to hold less.
 	held atomic.Int64
+	hold *holdWindow
+	room chan struct{}
 	// queued counts the node's sealed buffers not yet sent, and inflight its
 	// requests out. flightBytes is the size of those requests, which windowBytes
 	// bounds.
@@ -301,6 +308,8 @@ type scheduler struct {
 
 	// work is the workspace publishLoad and pump reuse.
 	work loadWork
+	// roomWaits counts the nodes an Add is waiting on to hold less; see waitRoom.
+	roomWaits int
 	// maxRequest is the largest request the nodes have been found to accept, learned
 	// from a 413, or 0 while none has refused one. Never raised: it is a setting of
 	// the cluster and not a load.
@@ -358,6 +367,7 @@ func (s *scheduler) nodeFor(node Node) *nodeState {
 		node:        node,
 		opens:       make(map[*buffer]struct{}),
 		windowBytes: sched.NewWindow(s.bi.window),
+		hold:        s.newHold(),
 		rate:        rateTracker{floor: float64(s.bi.config.FlushBytes) * sizingMinSampleFraction},
 
 		bufferFrac: s.bi.sizing.start() / s.bi.sizing.max,
@@ -425,6 +435,18 @@ func (s *scheduler) sinkNode() *nodeState {
 //
 // It must be called with the lock held.
 func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKey, node Node, order orderKey) {
+	ss, ns := s.target(key, node)
+
+	s.bi.stats.itemBytes.Add(uint64(max(item.bodyBytes, 0)))
+	storeMax(&s.bi.stats.maxItemBytes, uint64(max(item.bodyBytes, 0)))
+
+	s.enqueue(item, itemCost{size: size, reserved: reserved}, ss, ns, order)
+}
+
+// target returns the shard and the node an item placed in key on node is queued
+// for. key is nil for an item that belongs to no shard. It must be called with
+// the lock held.
+func (s *scheduler) target(key *shardKey, node Node) (*shardState, *nodeState) {
 	var ss *shardState
 	var ns *nodeState
 
@@ -446,10 +468,79 @@ func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKe
 		}
 	}
 
-	s.bi.stats.itemBytes.Add(uint64(max(item.bodyBytes, 0)))
-	storeMax(&s.bi.stats.maxItemBytes, uint64(max(item.bodyBytes, 0)))
+	return ss, ns
+}
 
-	s.enqueue(item, itemCost{size: size, reserved: reserved}, ss, ns, order)
+// newHold returns a node's hold window. It starts at MaxMemoryBytes and is kept
+// between two full buffers and that; with TargetFixed it stays at MaxMemoryBytes.
+func (s *scheduler) newHold() *holdWindow {
+	ceiling := int64(s.bi.config.MaxMemoryBytes)
+	buffer := int64(s.bi.config.FlushBytes)
+	if s.bi.sizing.targetFixed {
+		return newHoldWindow(ceiling, ceiling)
+	}
+
+	return newHoldWindow(buffer, ceiling)
+}
+
+// nodeAdmits reports whether an item of n bytes for shard ss may be held for its
+// node ns now: the node's hold window admits it, or the shard has no sealed buffer
+// waiting to be sent, so that every shard may go on filling a buffer while its
+// request is out, whatever the others on its node hold. A shard with a buffer
+// waiting is queueing in the bulk client, which is what the window bounds. It must
+// be called with the lock held.
+func (s *scheduler) nodeAdmits(ss *shardState, ns *nodeState, n int64) bool {
+	return ss.pending == ss.inflight || ns.hold.admits(ns.held.Load(), n)
+}
+
+// waitRoom returns a channel closed when ns next holds less, for an Add that the
+// node's hold window does not admit. Memory comes back as requests finish, so the
+// fullest of the node's open buffers is sealed now if the node can be sent it,
+// in place of waiting for a size or an interval that may be far off. It must be
+// called with the lock held.
+func (s *scheduler) waitRoom(ns *nodeState) <-chan struct{} {
+	if ns.room == nil {
+		ns.room = make(chan struct{})
+		s.roomWaits++
+	}
+	s.sealFullestOn(ns)
+
+	return ns.room
+}
+
+// relieveWaitingNodes seals, for each node an Add waits on, the fullest open buffer
+// the node can be sent now; see waitRoom. It runs as each request completes, which
+// is when a node has room again. It must be called with the lock held.
+func (s *scheduler) relieveWaitingNodes() {
+	if s.roomWaits == 0 {
+		return
+	}
+	for _, ns := range s.nodes {
+		if ns.room != nil {
+			s.sealFullestOn(ns)
+		}
+	}
+}
+
+// sealFullestOn seals the fullest open buffer of ns that the node can be sent now,
+// when nothing sealed for it is waiting already. It must be called with the lock
+// held.
+func (s *scheduler) sealFullestOn(ns *nodeState) {
+	if ns.queued > 0 {
+		return
+	}
+	var fullest *buffer
+	for b := range ns.opens {
+		if b.shard.blocked() || !b.ready() || !s.nodeHasRoom(ns, b.bytes) {
+			continue
+		}
+		if fullest == nil || b.bytes > fullest.bytes {
+			fullest = b
+		}
+	}
+	if fullest != nil {
+		s.seal(fullest, flushPressure, s.bi.config.Context)
+	}
 }
 
 // enqueue puts an item in a buffer of shard ss on node ns: the shard's open
@@ -570,6 +661,11 @@ func (s *scheduler) hold(ns *nodeState, n int64) {
 // release records that a buffer's n bytes are no longer held for the node.
 func (s *scheduler) release(ns *nodeState, n int64) {
 	ns.held.Add(-n)
+	if ns.room != nil && n > 0 {
+		close(ns.room)
+		ns.room = nil
+		s.roomWaits--
+	}
 }
 
 // sealIfFull seals an open buffer that has reached the size chosen for its shard.
@@ -600,6 +696,7 @@ func (s *scheduler) seal(b *buffer, trigger flushTrigger, ctx context.Context) {
 	}
 
 	b.sealed = true
+	b.sealedAt = s.bi.now()
 	b.ctx = ctx
 
 	ss, ns := b.shard, b.node
@@ -911,6 +1008,7 @@ func (s *scheduler) dispatch(b *buffer) {
 	b.reductionsAtSend = ns.windowBytes.NumReductions()
 	ss.inflight++
 	b.dispatched = true
+	b.queued = s.bi.now().Sub(b.sealedAt)
 	b.dest = ns.node
 	s.bi.flushingBytes.Add(b.held)
 	s.bi.stats.inFlightRequests.Add(1)
@@ -954,9 +1052,13 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 	ns.nodeWriteSaturated = result.nodeWriteSaturated
 	if result.rejected {
 		ns.windowBytes.Shrink(ns.flightBytes, b.reductionsAtSend)
+		ns.hold.rejected(ns.held.Load())
 		ns.stats.rejections.Add(1)
 	} else {
 		ns.windowBytes.Grow(b.bytes)
+		if result.hasValidLatency() {
+			ns.hold.ack(b.bytes, result.latency, b.queued, ns.held.Load())
+		}
 	}
 	ns.flightBytes -= b.bytes
 	ns.learnServerShare(result)
@@ -1028,6 +1130,7 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 	if s.bi.budget.waiting() > 0 {
 		s.sealFullest()
 	}
+	s.relieveWaitingNodes()
 
 	s.Unlock()
 

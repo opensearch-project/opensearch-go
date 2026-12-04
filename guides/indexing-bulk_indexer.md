@@ -46,11 +46,12 @@ A bulk client created for each job throws away what it learned about the nodes, 
 | **Controllers**  | The logic behind the two governors that adapt. The _shard-buffer controller_ sizes a shard's buffer from the shard's write latency (a PID controller, or a fixed size). The _node-window controller_ shrinks the node window on a 429 and grows it back (AIMD), or holds it fixed. Either can be turned off. See [Sizing batches](#sizing-batches). |
 | **Retry policy** | Optional. Decides, for each failed item, whether to send it again and after what delay. See [Retrying failed items](#retrying-failed-items).                                                                                                                                                                                                        |
 
-The six governors, and the signal that drives each:
+The seven governors, and the signal that drives each:
 
 | Governor              | Holds back                                                                                                    | Driven by                                                        |
 | --------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | `MaxMemoryBytes`      | `Add`, once the bulk client holds this much                                                                   | nothing: fixed                                                   |
+| Hold window           | `Add` for a node, once the bulk client holds this much for the node                                           | 429s from that node, and buffers queued longer than its requests |
 | One request per shard | a shard's next buffer, until its request is answered                                                          | nothing: fixed, to keep each shard's documents in order          |
 | Shard buffer size     | how much a shard collects before it is sent, up to `FlushBytes`                                               | the shard's write latency, compared with its node's other shards |
 | Node window           | bytes in flight to a node                                                                                     | 429s from that node                                              |
@@ -63,7 +64,7 @@ The bulk client is organized as follows:
 
 ```
 BulkIndexer                     MaxMemoryBytes: Add waits once the indexer holds this much
-├── node A                      node window (bytes, cut by 429s) and node request limit (requests)
+├── node A                      hold window (bytes held), node window (bytes out), node request limit (requests out)
 │   ├── shard 0 buffer          buffer size (follows latency); one request in flight per shard
 │   └── shard 3 buffer
 ├── node B
@@ -335,6 +336,19 @@ The controller learns from a request only if the node indexed at least one of it
 One failure does change a buffer. A **413**, a request refused for being larger than the cluster accepts (`http.max_content_length`), reflects the cluster's settings rather than its state. From it the bulk client learns that no later request may be larger than half the refused size, and it never raises that limit again, so it stops sending requests that cannot be accepted and does not grow its buffers back to the refused size.
 
 The size of each step comes from a PID controller on the shard's normalized slowdown, with gains `Kp`, `Ki` and `Kd` (defaults `1`, `0.1` and `0.25`). [How the PID controller works](#how-the-pid-controller-works) explains it.
+
+#### The hold-window controller
+
+`MaxMemoryBytes` bounds what the bulk client holds for every node together, for the process's sake. It is not where the bulk client should run. Everything held past what is out to a node and what its shards are filling is a queue in the bulk client: it adds to every document's time from `Add` to its callback and nothing to throughput, as buffers larger than a network's bandwidth-delay product do (bufferbloat). With only `MaxMemoryBytes` to hold `Add` back, a client that writes faster than the cluster drains fills it, and each document then waits about `MaxMemoryBytes` over the client's write rate: three seconds for the default 512 MiB at 170 MiB/s, and minutes at a few MiB/s.
+
+Each node has a hold window, a congestion window in TCP's terms on the bytes the bulk client holds for it: its open buffers, its sealed buffers waiting to be sent, and its requests out. An `Add` for a node that holds its window waits for the node to drain, while `Add`s for other nodes go on, and it holds none of `MaxMemoryBytes` while it waits. A shard with no sealed buffer waiting is not held to the window, so each shard goes on filling a buffer while its request is out, whatever the others on its node hold.
+
+The window starts at `MaxMemoryBytes`, where it holds nothing back that `MaxMemoryBytes` would not, and is halved, to half of what is held and never below two full buffers, by either of two congestion signals:
+
+- a 429 from the node, the analogue of a lost segment;
+- a sealed buffer whose sojourn in the bulk client, from being sealed to being sent, was longer than the smoothed time a request to the node takes, which says the queue here has grown past what keeps the requests out busy. It is the time a buffer spent queued that is read, as CoDel reads a packet's sojourn time, not the request's latency, so a node that is slow or far away keeps its window.
+
+As TCP's NewReno does, the window is not halved again until the node has accepted what was held when it was last halved, which that reduction already answered. Otherwise it grows by one full buffer for each window's worth of bytes the node accepts. With `TargetFixed` it stays at `MaxMemoryBytes`. `GetTargetStats` reports each node's `HoldWindow` beside its `HeldBytes`.
 
 #### The node-window controller
 

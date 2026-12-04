@@ -233,12 +233,14 @@ func runCongested(t *testing.T, cluster *fakeOpenSearch, bi BulkIndexer, docs, d
 // TestBulkIndexerReachesASteadyState runs the bulk client against a fakeOpenSearch
 // for a few seconds with producers adding documents as fast as it takes them, then
 // measures it over consecutive intervals, resetting the fake's counters before
-// each. A node is sent no more than two requests for each write thread, which its
+// each. A node is held to two requests at it for each write thread, which its
 // threads and its queue hold, so once the client has settled the queue refuses
-// nothing, however many shards are ready: every interval has no 429. Each interval
-// logs the throughput, how busy the threads were, the queue wait and the time from
-// Add to OnSuccess of the documents acknowledged in it, which are for reading and
-// depend on the machine.
+// nothing, however many shards are ready: every interval has no 429. And each
+// node's hold window keeps what is queued for it in the client short, so a
+// document takes a fraction of the time all of MaxMemoryBytes takes to drain from
+// Add to OnSuccess, where with only MaxMemoryBytes to hold Add back it took all of
+// it. Each interval logs the throughput, how busy the threads were, the queue
+// wait and the time from Add to OnSuccess of the documents acknowledged in it.
 func TestBulkIndexerReachesASteadyState(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs for seconds")
@@ -322,6 +324,14 @@ func TestBulkIndexerReachesASteadyState(t *testing.T) {
 					p50.Round(time.Millisecond), p99.Round(time.Millisecond), acked)
 
 				require.Zero(t, rejects, "a settled client is refused nothing")
+				// A client that held all of MaxMemoryBytes would take, for every document,
+				// as long as that memory takes to drain at the rate measured. Each node's
+				// hold window keeps what is queued in the client near what its requests out
+				// need, a small fraction of that, however fast the machine runs.
+				mibps := float64(indexed) / elapsed.Seconds() / (1 << 20)
+				drain := time.Duration(float64(bi.(*bulkClient).config.MaxMemoryBytes) / (1 << 20) / mibps * float64(time.Second))
+				require.Less(t, p99, drain/4,
+					"a document waits for its node's queue, not for MaxMemoryBytes to drain (%s at %.1f MiB/s)", drain, mibps)
 			}
 
 			n := added()
