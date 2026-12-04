@@ -465,14 +465,31 @@ type shardPlacementUpdater interface {
 }
 
 // updateShardPlacementTree walks a policy tree and calls updateShardPlacement
-// on any node that implements shardPlacementUpdater.
+// on any node that implements shardPlacementUpdater. The default router wraps
+// many role policies around one shared [indexCache], so a cache reached more
+// than once is updated once: each update decays request counters and runs idle
+// eviction, which must happen once per discovery cycle.
 func updateShardPlacementTree(v any, shardPlacement map[string]*indexShardPlacement, activeNodeCount int) {
+	updateShardPlacementWalk(v, shardPlacement, activeNodeCount, map[*indexCache]struct{}{})
+}
+
+func updateShardPlacementWalk(v any, shardPlacement map[string]*indexShardPlacement, activeNodeCount int, seen map[*indexCache]struct{}) {
 	if updater, ok := v.(shardPlacementUpdater); ok {
-		updater.updateShardPlacement(shardPlacement, activeNodeCount)
+		fresh := true
+		if acp, ok := v.(routerCacheProvider); ok {
+			if cache := acp.routerCache(); cache != nil {
+				_, dup := seen[cache]
+				seen[cache] = struct{}{}
+				fresh = !dup
+			}
+		}
+		if fresh {
+			updater.updateShardPlacement(shardPlacement, activeNodeCount)
+		}
 	}
 	if collector, ok := v.(policyTreeWalker); ok {
 		for _, child := range collector.childPolicies() {
-			updateShardPlacementTree(child, shardPlacement, activeNodeCount)
+			updateShardPlacementWalk(child, shardPlacement, activeNodeCount, seen)
 		}
 	}
 }
