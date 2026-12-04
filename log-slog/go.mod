@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.26.11
 
 require (
-	github.com/opensearch-project/opensearch-go/v5 v5.2.2-0.20261202015300-3a0251e30d93
+	github.com/opensearch-project/opensearch-go/v5 v5.2.3-0.20261204023215-a0fd621d57a8
 	github.com/stretchr/testify v1.12.1
 )
 

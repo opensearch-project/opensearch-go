@@ -1,7 +1,7 @@
 github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
-github.com/opensearch-project/opensearch-go/v5 v5.2.2-0.20261202015300-3a0251e30d93 h1:OkAkTni6YeyoJazbQPaOJA42sUXIgbpFVeGdfffjk/E=
-github.com/opensearch-project/opensearch-go/v5 v5.2.2-0.20261202015300-3a0251e30d93/go.mod h1:wH+P/dNi5bdHyKGPmoG05nZM0Lt/nGq7569/SuEWb+w=
+github.com/opensearch-project/opensearch-go/v5 v5.2.3-0.20261204023215-a0fd621d57a8 h1:DqRDMgHXrMvk2WD7qG4WmnSl+PUdwZIa57iMCOBCFDY=
+github.com/opensearch-project/opensearch-go/v5 v5.2.3-0.20261204023215-a0fd621d57a8/go.mod h1:wH+P/dNi5bdHyKGPmoG05nZM0Lt/nGq7569/SuEWb+w=
 github.com/rs/dnscache v0.0.0-20230804202142-fc85eb664529 h1:18kd+8ZUlt/ARXhljq+14TwAoKa61q6dX8jtwOf6DH8=
 github.com/rs/dnscache v0.0.0-20230804202142-fc85eb664529/go.mod h1:qe5TWALJ8/a1Lqznoc5BDHpYX/8HU60Hm2AwRmqzxqA=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
