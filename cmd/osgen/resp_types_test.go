@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 func TestTypeRegistryRegister(t *testing.T) {
@@ -39,25 +41,25 @@ func TestTypeRegistryRegister(t *testing.T) {
 	}{
 		{
 			name:           "fresh register succeeds",
-			input:          &goType{Name: "ShardStatistics", SchemaRef: sharedRef, IsShared: true},
+			input:          &goType{Name: "ShardStatistics", SchemaRef: ir.RootKey(sharedRef), IsShared: true},
 			wantOK:         true,
 			wantCollisions: nil,
 		},
 		{
 			name:           "duplicate ref returns existing, no collision",
-			prior:          []*goType{{Name: "ShardStatistics", SchemaRef: sharedRef, IsShared: true}},
-			input:          &goType{Name: "ShardStatistics", SchemaRef: sharedRef},
+			prior:          []*goType{{Name: "ShardStatistics", SchemaRef: ir.RootKey(sharedRef), IsShared: true}},
+			input:          &goType{Name: "ShardStatistics", SchemaRef: ir.RootKey(sharedRef)},
 			wantOK:         false,
 			wantGotRef:     sharedRef,
 			wantCollisions: nil,
 		},
 		{
 			name:   "name collision with different ref is dropped and recorded",
-			prior:  []*goType{{Name: "ShardStatistics", SchemaRef: sharedRef, IsShared: true}},
-			input:  &goType{Name: "ShardStatistics", SchemaRef: "other___ShardStatistics"},
+			prior:  []*goType{{Name: "ShardStatistics", SchemaRef: ir.RootKey(sharedRef), IsShared: true}},
+			input:  &goType{Name: "ShardStatistics", SchemaRef: ir.RootKey("other___ShardStatistics")},
 			wantOK: false,
 			wantCollisions: []nameCollision{
-				{Name: "ShardStatistics", KeptRef: sharedRef, DroppedRef: "other___ShardStatistics"},
+				{Name: "ShardStatistics", KeptRef: ir.RootKey(sharedRef), DroppedRef: ir.RootKey("other___ShardStatistics")},
 			},
 		},
 		{
@@ -65,26 +67,26 @@ func TestTypeRegistryRegister(t *testing.T) {
 			// wrongly collapse distinct lost types that share a name.
 			name: "different dropped ref, same name, records separately",
 			prior: []*goType{
-				{Name: "ShardStatistics", SchemaRef: sharedRef, IsShared: true},
-				{Name: "ShardStatistics", SchemaRef: "other___ShardStatistics"},
+				{Name: "ShardStatistics", SchemaRef: ir.RootKey(sharedRef), IsShared: true},
+				{Name: "ShardStatistics", SchemaRef: ir.RootKey("other___ShardStatistics")},
 			},
-			input:  &goType{Name: "ShardStatistics", SchemaRef: "third___ShardStatistics"},
+			input:  &goType{Name: "ShardStatistics", SchemaRef: ir.RootKey("third___ShardStatistics")},
 			wantOK: false,
 			wantCollisions: []nameCollision{
-				{Name: "ShardStatistics", KeptRef: sharedRef, DroppedRef: "other___ShardStatistics"},
-				{Name: "ShardStatistics", KeptRef: sharedRef, DroppedRef: "third___ShardStatistics"},
+				{Name: "ShardStatistics", KeptRef: ir.RootKey(sharedRef), DroppedRef: ir.RootKey("other___ShardStatistics")},
+				{Name: "ShardStatistics", KeptRef: ir.RootKey(sharedRef), DroppedRef: ir.RootKey("third___ShardStatistics")},
 			},
 		},
 		{
 			name: "repeated dropped ref does not add a second entry",
 			prior: []*goType{
-				{Name: "ShardStatistics", SchemaRef: sharedRef, IsShared: true},
-				{Name: "ShardStatistics", SchemaRef: "other___ShardStatistics"},
+				{Name: "ShardStatistics", SchemaRef: ir.RootKey(sharedRef), IsShared: true},
+				{Name: "ShardStatistics", SchemaRef: ir.RootKey("other___ShardStatistics")},
 			},
-			input:  &goType{Name: "ShardStatistics", SchemaRef: "other___ShardStatistics"},
+			input:  &goType{Name: "ShardStatistics", SchemaRef: ir.RootKey("other___ShardStatistics")},
 			wantOK: false,
 			wantCollisions: []nameCollision{
-				{Name: "ShardStatistics", KeptRef: sharedRef, DroppedRef: "other___ShardStatistics"},
+				{Name: "ShardStatistics", KeptRef: ir.RootKey(sharedRef), DroppedRef: ir.RootKey("other___ShardStatistics")},
 			},
 		},
 	}
@@ -104,7 +106,7 @@ func TestTypeRegistryRegister(t *testing.T) {
 			case tt.wantOK:
 				require.Equal(t, tt.input, got)
 			case tt.wantGotRef != "":
-				existing, found := r.lookup(tt.wantGotRef)
+				existing, found := r.lookup(ir.RootKey(tt.wantGotRef))
 				require.True(t, found)
 				require.Equal(t, existing, got)
 			default:
@@ -126,14 +128,14 @@ func TestTypeRegistryCheckCollisions(t *testing.T) {
 	}{
 		{
 			name:          "no collisions reports zero",
-			registrations: []*goType{{Name: "A", SchemaRef: "x___A"}},
+			registrations: []*goType{{Name: "A", SchemaRef: ir.RootKey("x___A")}},
 			wantCount:     0,
 		},
 		{
 			name: "collision is counted and reported",
 			registrations: []*goType{
-				{Name: "Dup", SchemaRef: "x___Dup"},
-				{Name: "Dup", SchemaRef: "y___Other"},
+				{Name: "Dup", SchemaRef: ir.RootKey("x___Dup")},
+				{Name: "Dup", SchemaRef: ir.RootKey("y___Other")},
 			},
 			wantCount:    1,
 			wantContains: []string{"WARNING", `name "Dup"`, "x___Dup", "y___Other"},
@@ -141,10 +143,10 @@ func TestTypeRegistryCheckCollisions(t *testing.T) {
 		{
 			name: "multiple collisions all counted and listed",
 			registrations: []*goType{
-				{Name: "A", SchemaRef: "p___A"},
-				{Name: "A", SchemaRef: "q___A"}, // collision 1
-				{Name: "B", SchemaRef: "p___B"},
-				{Name: "B", SchemaRef: "q___B"}, // collision 2
+				{Name: "A", SchemaRef: ir.RootKey("p___A")},
+				{Name: "A", SchemaRef: ir.RootKey("q___A")}, // collision 1
+				{Name: "B", SchemaRef: ir.RootKey("p___B")},
+				{Name: "B", SchemaRef: ir.RootKey("q___B")}, // collision 2
 			},
 			wantCount:    2,
 			wantContains: []string{"2 Go type name collision", "p___A", "q___A", "p___B", "q___B"},
@@ -154,9 +156,9 @@ func TestTypeRegistryCheckCollisions(t *testing.T) {
 			// fields) is recorded once, so the count reflects distinct lost types.
 			name: "repeated dropped ref is deduplicated",
 			registrations: []*goType{
-				{Name: "Dup", SchemaRef: "x___Dup"},
-				{Name: "Dup", SchemaRef: "y___Other"},
-				{Name: "Dup", SchemaRef: "y___Other"},
+				{Name: "Dup", SchemaRef: ir.RootKey("x___Dup")},
+				{Name: "Dup", SchemaRef: ir.RootKey("y___Other")},
+				{Name: "Dup", SchemaRef: ir.RootKey("y___Other")},
 			},
 			wantCount:    1,
 			wantContains: []string{`name "Dup"`, "y___Other"},
@@ -193,13 +195,13 @@ func TestReportCollisions(t *testing.T) {
 	}{
 		{
 			name:          "no collisions writes nothing",
-			registrations: []*goType{{Name: "A", SchemaRef: "x___A"}},
+			registrations: []*goType{{Name: "A", SchemaRef: ir.RootKey("x___A")}},
 		},
 		{
 			name: "collisions write report plus continuation note",
 			registrations: []*goType{
-				{Name: "Dup", SchemaRef: "x___Dup"},
-				{Name: "Dup", SchemaRef: "y___Other"},
+				{Name: "Dup", SchemaRef: ir.RootKey("x___Dup")},
+				{Name: "Dup", SchemaRef: ir.RootKey("y___Other")},
 			},
 			wantContains: []string{
 				"WARNING",               // the checkCollisions report
@@ -233,14 +235,14 @@ func TestTypeRegistryLookup(t *testing.T) {
 	t.Parallel()
 
 	r := newTypeRegistry(opensearchAPIPkgName)
-	t1 := &goType{Name: "ErrorCause", SchemaRef: "_common___ErrorCause", IsShared: true}
+	t1 := &goType{Name: "ErrorCause", SchemaRef: ir.RootKey("_common___ErrorCause"), IsShared: true}
 	r.register(t1)
 
-	got, ok := r.lookup("_common___ErrorCause")
+	got, ok := r.lookup(ir.RootKey("_common___ErrorCause"))
 	require.True(t, ok)
 	require.Equal(t, t1, got)
 
-	_, ok = r.lookup("nonexistent")
+	_, ok = r.lookup(ir.RootKey("nonexistent"))
 	require.False(t, ok)
 
 	got, ok = r.lookupByName("ErrorCause")
@@ -252,9 +254,9 @@ func TestTypeRegistryAll(t *testing.T) {
 	t.Parallel()
 
 	r := newTypeRegistry(opensearchAPIPkgName)
-	t1 := &goType{Name: "A", SchemaRef: "ref_a"}
-	t2 := &goType{Name: "B", SchemaRef: "ref_b"}
-	t3 := &goType{Name: "C", SchemaRef: "ref_c"}
+	t1 := &goType{Name: "A", SchemaRef: ir.RootKey("ref_a")}
+	t2 := &goType{Name: "B", SchemaRef: ir.RootKey("ref_b")}
+	t3 := &goType{Name: "C", SchemaRef: ir.RootKey("ref_c")}
 	r.register(t1)
 	r.register(t2)
 	r.register(t3)
@@ -270,9 +272,9 @@ func TestTypeRegistryShared(t *testing.T) {
 	t.Parallel()
 
 	r := newTypeRegistry(opensearchAPIPkgName)
-	r.register(&goType{Name: "Zebra", SchemaRef: "ref_z", IsShared: true})
-	r.register(&goType{Name: "Alpha", SchemaRef: "ref_a", IsShared: true})
-	r.register(&goType{Name: "OpSpecific", SchemaRef: "cluster.health___Something"})
+	r.register(&goType{Name: "Zebra", SchemaRef: ir.RootKey("ref_z"), IsShared: true})
+	r.register(&goType{Name: "Alpha", SchemaRef: ir.RootKey("ref_a"), IsShared: true})
+	r.register(&goType{Name: "OpSpecific", SchemaRef: ir.RootKey("cluster.health___Something")})
 
 	shared := r.shared()
 	require.Len(t, shared, 2)
@@ -284,10 +286,10 @@ func TestTypeRegistryForOperation(t *testing.T) {
 	t.Parallel()
 
 	r := newTypeRegistry(opensearchAPIPkgName)
-	r.register(&goType{Name: "ShardStatistics", SchemaRef: "_common___ShardStatistics", IsShared: true})
-	r.register(&goType{Name: "ClusterHealthIndexStats", SchemaRef: "cluster.health___IndexHealthStats"})
-	r.register(&goType{Name: "ClusterHealthResp", SchemaRef: "cluster.health___HealthResponseBody"})
-	r.register(&goType{Name: "IndicesRefreshResp", SchemaRef: "indices.refresh___RefreshResponseBody"})
+	r.register(&goType{Name: "ShardStatistics", SchemaRef: ir.RootKey("_common___ShardStatistics"), IsShared: true})
+	r.register(&goType{Name: "ClusterHealthIndexStats", SchemaRef: ir.RootKey("cluster.health___IndexHealthStats")})
+	r.register(&goType{Name: "ClusterHealthResp", SchemaRef: ir.RootKey("cluster.health___HealthResponseBody")})
+	r.register(&goType{Name: "IndicesRefreshResp", SchemaRef: ir.RootKey("indices.refresh___RefreshResponseBody")})
 
 	opTypes := r.forOperation("cluster.health")
 	require.Len(t, opTypes, 2)
@@ -312,7 +314,7 @@ func TestSchemaGroup(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, schemaGroup(tt.ref))
+			require.Equal(t, tt.want, ir.RootKey(tt.ref).Group())
 		})
 	}
 }

@@ -25,8 +25,8 @@ import (
 func newClassifySpec(types ...*ir.Type) *ir.Spec {
 	spec := &ir.Spec{Registry: ir.NewTypeRegistry("opensearchapi", "x/opensearchapi")}
 	for _, t := range types {
-		if t.SchemaRef == "" {
-			t.SchemaRef = t.Name // unique key so the registry does not dedup
+		if t.SchemaRef.IsZero() {
+			t.SchemaRef = ir.RootKey(t.Name) // unique key so the registry does not dedup
 		}
 		spec.Types = append(spec.Types, t)
 		spec.Registry.Register(t)

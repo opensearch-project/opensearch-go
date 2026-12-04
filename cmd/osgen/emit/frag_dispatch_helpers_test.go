@@ -18,10 +18,10 @@ import (
 
 // regType is a small helper that registers an ir.Type in the test
 // registry with a unique SchemaRef so multi-type fixtures don't
-// collide on the empty-string default.
+// collide on the zero key.
 func regType(reg *ir.TypeRegistry, t *ir.Type) {
-	if t.SchemaRef == "" {
-		t.SchemaRef = "test/" + t.Name
+	if t.SchemaRef.IsZero() {
+		t.SchemaRef = ir.RootKey("test/" + t.Name)
 	}
 	reg.Register(t)
 }

@@ -327,7 +327,7 @@ func errorTypes(op *openapi3.Operation, spec *openapi3.T) []ir.ErrorType {
 	for _, ref := range extensionRefs(op, extErrorTypes) {
 		var schema *openapi3.SchemaRef
 		if spec != nil && spec.Components != nil {
-			schema = spec.Components.Schemas[refToSchemaKey(ref)]
+			schema = spec.Components.Schemas[refSchemaName(ref)]
 		}
 		if schema == nil || schema.Value == nil {
 			log.Printf("osgen: x-error-types entry %q skipped: no such component schema", ref)

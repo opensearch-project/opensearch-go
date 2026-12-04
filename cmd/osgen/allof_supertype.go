@@ -8,6 +8,8 @@ package main
 
 import (
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 // The spec models several responses as generic types: HitsMetadata[TDocument],
@@ -56,7 +58,7 @@ func (w *walker) conveysNoConcreteType(prop *openapi3.SchemaRef, visited set[str
 	}
 
 	if prop.Ref != "" {
-		key := refToSchemaKey(prop.Ref)
+		key := refSchemaName(prop.Ref)
 		target, ok := w.spec.Components.Schemas[key]
 		if !ok || target.Value == nil {
 			// A $ref we cannot resolve names some type we cannot inspect.
@@ -140,7 +142,7 @@ func namesConcreteSchema(s *openapi3.Schema) bool {
 // resolveAllOf and collectFields build the embedded field set. visited is
 // walkAllOfChain's.
 func (w *walker) declaresProperty(ref *openapi3.SchemaRef, jsonName string, visited set[string]) bool {
-	return w.walkAllOfChain(ref, "", visited, func(_ string, s *openapi3.Schema) bool {
+	return w.walkAllOfChain(ref, ir.SchemaKey{}, visited, func(_ ir.SchemaKey, s *openapi3.Schema) bool {
 		_, ok := s.Properties[jsonName]
 		return ok
 	})
@@ -148,7 +150,7 @@ func (w *walker) declaresProperty(ref *openapi3.SchemaRef, jsonName string, visi
 
 // allOfVisitor is called by walkAllOfChain on each schema in a chain, with the
 // key the schema's inline types are named under. Returning true stops the walk.
-type allOfVisitor func(key string, s *openapi3.Schema) bool
+type allOfVisitor func(key ir.SchemaKey, s *openapi3.Schema) bool
 
 // walkAllOfChain calls visit on each schema in the allOf chain rooted at ref, a
 // schema before its members, and reports whether a visit returned true, which
@@ -160,23 +162,24 @@ type allOfVisitor func(key string, s *openapi3.Schema) bool
 // visited carries the $ref keys already on the current path. Without it a
 // mutually recursive allOf pair overflows the stack, since this walk has no
 // namesConcreteSchema-style stopping rule to halt the descent.
-func (w *walker) walkAllOfChain(ref *openapi3.SchemaRef, key string, visited set[string], visit allOfVisitor) bool {
+func (w *walker) walkAllOfChain(ref *openapi3.SchemaRef, key ir.SchemaKey, visited set[string], visit allOfVisitor) bool {
 	if ref == nil {
 		return false
 	}
 
 	s := ref.Value
 	if ref.Ref != "" {
-		key = refToSchemaKey(ref.Ref)
-		target, ok := w.spec.Components.Schemas[key]
+		name := refSchemaName(ref.Ref)
+		target, ok := w.spec.Components.Schemas[name]
 		if !ok {
 			return false
 		}
-		if visited.has(key) {
+		if visited.has(name) {
 			return false
 		}
-		visited.add(key)
-		defer delete(visited, key)
+		visited.add(name)
+		defer delete(visited, name)
+		key = ir.RootKey(name)
 		s = target.Value
 	}
 	if s == nil {
@@ -278,7 +281,7 @@ func (w *walker) collapsesToBase(schema *openapi3.Schema) (string, bool) {
 				// Two bases: a real composition of distinct schemas.
 				return "", false
 			}
-			baseRef = refToSchemaKey(member.Ref)
+			baseRef = refSchemaName(member.Ref)
 			continue
 		}
 		if member.Value == nil {
@@ -329,16 +332,17 @@ func onlyRedundantProperties(s *openapi3.Schema, redundant map[string]bool) bool
 // inline the base into the Resp and stop emitting the base as a standalone type --
 // breaking any other schema that names it (e.g. mget's union branch on GetResult,
 // whose base GetResultBase is also referenced directly).
-func (w *walker) resolveCollapsedBase(schema *openapi3.Schema, schemaKey, group string, isRespBody bool) (string, bool) {
+func (w *walker) resolveCollapsedBase(schema *openapi3.Schema, schemaKey ir.SchemaKey, group string, isRespBody bool) (string, bool) {
 	if schema == nil || isRespBody {
 		return "", false
 	}
-	baseKey, ok := w.collapsesToBase(schema)
+	baseName, ok := w.collapsesToBase(schema)
+	baseKey := ir.RootKey(baseName)
 	if !ok || w.inFlight.has(baseKey) {
 		return "", false
 	}
 
-	target, found := w.spec.Components.Schemas[baseKey]
+	target, found := w.spec.Components.Schemas[baseName]
 	if !found || target.Value == nil {
 		return "", false
 	}
