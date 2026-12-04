@@ -398,7 +398,7 @@ func TestSchemaTypeName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, schemaTypeName(tt.schemaKey, tt.isRespBody))
+			require.Equal(t, tt.want, schemaTypeName(ir.RootKey(tt.schemaKey), tt.isRespBody))
 		})
 	}
 }
@@ -449,7 +449,7 @@ func TestSchemaTypeName_UnenumeratedCollisionPanics(t *testing.T) {
 				"schemaTypeName: ref %q derives collision name %q but is not listed in %s[%q]; add it to that group",
 				tt.schemaKey, tt.collision, tt.table, tt.collision,
 			)
-			require.PanicsWithValue(t, want, func() { schemaTypeName(tt.schemaKey, tt.isRespBody) })
+			require.PanicsWithValue(t, want, func() { schemaTypeName(ir.RootKey(tt.schemaKey), tt.isRespBody) })
 		})
 	}
 }
@@ -492,7 +492,7 @@ func TestSchemaTypeName_RespBodyOverrides(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, schemaTypeName(tt.schemaKey, true))
+			require.Equal(t, tt.want, schemaTypeName(ir.RootKey(tt.schemaKey), true))
 		})
 	}
 }

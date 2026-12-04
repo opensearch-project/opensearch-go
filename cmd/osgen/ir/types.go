@@ -86,7 +86,6 @@ type Operation struct {
 	QueryParams []QueryParam
 	PathBuilder PathBuilder
 
-	ResponseRef  string
 	Response     *Type
 	SiblingTypes []*Type
 
@@ -229,7 +228,7 @@ const (
 // Type represents a generated Go type (struct, union, or lazy union).
 type Type struct {
 	Name      string
-	SchemaRef string
+	SchemaRef SchemaKey
 	Comment   string
 	Kind      TypeKind
 	Scope     TypeScope

@@ -236,12 +236,12 @@ func TestResolveUnionType(t *testing.T) {
 					Schemas: openapi3.Schemas{},
 				},
 			}
-			w := &walker{registry: reg, spec: spec, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: spec, inFlight: make(set[ir.SchemaKey])}
 
-			got := w.resolveUnionType(tt.schema, tt.schemaKey, "test")
+			got := w.resolveUnionType(tt.schema, ir.RootKey(tt.schemaKey), "test")
 			require.Equal(t, tt.wantName, got)
 
-			registered, ok := reg.lookup(tt.schemaKey)
+			registered, ok := reg.lookup(ir.RootKey(tt.schemaKey))
 			require.True(t, ok, "union type should be registered")
 			require.True(t, registered.IsUnion)
 			require.Equal(t, tt.wantAmbiguousWire, registered.IsAmbiguousWire)
@@ -258,7 +258,7 @@ func TestResolveUnionTypeNullableSingleBranch(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := &openapi3.Schema{
 		OneOf: openapi3.SchemaRefs{
@@ -267,10 +267,10 @@ func TestResolveUnionTypeNullableSingleBranch(t *testing.T) {
 		},
 	}
 
-	got := w.resolveUnionType(schema, "test___Nullable", "test")
+	got := w.resolveUnionType(schema, ir.RootKey("test___Nullable"), "test")
 	require.Equal(t, "string", got, "nullable with one non-null branch returns the primitive")
 
-	_, ok := reg.lookup("test___Nullable")
+	_, ok := reg.lookup(ir.RootKey("test___Nullable"))
 	require.False(t, ok, "single non-null branch should not register a union")
 }
 
@@ -283,7 +283,7 @@ func TestResolveUnionTypeKeepsDuplicateGoTypes(t *testing.T) {
 	// here would delete the distinct As<Branch>() accessors a caller-keyed lazy
 	// union legitimately exposes over one Go type.
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := &openapi3.Schema{
 		OneOf: openapi3.SchemaRefs{
@@ -293,10 +293,10 @@ func TestResolveUnionTypeKeepsDuplicateGoTypes(t *testing.T) {
 		},
 	}
 
-	got := w.resolveUnionType(schema, "test___Dedup", "test")
+	got := w.resolveUnionType(schema, ir.RootKey("test___Dedup"), "test")
 	require.Equal(t, "TestDedup", got)
 
-	registered, ok := reg.lookup("test___Dedup")
+	registered, ok := reg.lookup(ir.RootKey("test___Dedup"))
 	require.True(t, ok)
 	require.Len(t, registered.Branches, 3, "Parse phase must not judge branch reachability")
 }
@@ -331,13 +331,13 @@ func TestResolveUnionTypeCollapsesToSingle(t *testing.T) {
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 			key := "test___" + tt.name
 
-			got := w.resolveUnionType(&openapi3.Schema{OneOf: tt.branches}, key, "test")
+			got := w.resolveUnionType(&openapi3.Schema{OneOf: tt.branches}, ir.RootKey(key), "test")
 			require.Equal(t, tt.want, got, "same-class numeric branches collapse to the widest; not a union")
 
-			_, ok := reg.lookup(key)
+			_, ok := reg.lookup(ir.RootKey(key))
 			require.False(t, ok, "a union that collapses to one branch should not register")
 		})
 	}
@@ -469,7 +469,7 @@ func TestDeduplicateAccessorNames(t *testing.T) {
 			// stutter the union prefix into CommonQueryDSLMatchQueryQueryQuery.
 			name: "titled ref branch yields to its schema name",
 			branches: []unionBranch{
-				{Name: "Query", GoType: "FieldValue", IsRef: true, SchemaKey: "_common___FieldValue"},
+				{Name: "Query", GoType: "FieldValue", IsRef: true, SchemaKey: ir.RootKey("_common___FieldValue")},
 				{Name: "Query", GoType: "CommonQueryDSLMatchQueryQuery"},
 			},
 			want: []string{"FieldValue", "Query"},
@@ -549,10 +549,10 @@ func TestClassifyBranchInlinePrimitives(t *testing.T) {
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 			ref := &openapi3.SchemaRef{Value: tt.schema}
-			b := w.classifyBranch(ref, "test___Parent", "test", 0, "")
+			b := w.classifyBranch(ref, ir.RootKey("test___Parent"), "test", 0, "")
 			require.Equal(t, tt.wantName, b.Name)
 			require.Equal(t, tt.wantType, b.GoType)
 			require.Equal(t, tt.wantToken, b.TokenClass)
@@ -564,7 +564,7 @@ func TestClassifyBranchInlineArray(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
 	schema := &openapi3.Schema{
 		Type:  &openapi3.Types{"array"},
@@ -572,7 +572,7 @@ func TestClassifyBranchInlineArray(t *testing.T) {
 	}
 
 	ref := &openapi3.SchemaRef{Value: schema}
-	b := w.classifyBranch(ref, "test___Parent", "test", 0, "")
+	b := w.classifyBranch(ref, ir.RootKey("test___Parent"), "test", 0, "")
 	require.Equal(t, "Array", b.Name)
 	require.Equal(t, "[]string", b.GoType)
 	require.Equal(t, ir.TokenArray, b.TokenClass)
@@ -582,9 +582,9 @@ func TestClassifyBranchNilRef(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+	w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
-	b := w.classifyBranch(nil, "test___Parent", "test", 0, "")
+	b := w.classifyBranch(nil, ir.RootKey("test___Parent"), "test", 0, "")
 	require.Empty(t, b.GoType)
 }
 
@@ -725,8 +725,8 @@ func TestClassifyBranchInlineObject(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
-			b := w.classifyBranch(objectSchema(), "_common___Parent", "_common", tt.branchIdx, tt.objName)
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
+			b := w.classifyBranch(objectSchema(), ir.RootKey("_common___Parent"), "_common", tt.branchIdx, tt.objName)
 			require.Equal(t, tt.wantName, b.Name)
 			require.Equal(t, tt.wantGoType, b.GoType)
 			require.Equal(t, ir.TokenObject, b.TokenClass)
@@ -776,9 +776,9 @@ func TestClassifyBranchInlineComposed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
-			b := w.classifyBranch(composed(), "_common.query_dsl___TermQuery", "_common.query_dsl", 1, tt.objName)
+			b := w.classifyBranch(composed(), ir.RootKey("_common.query_dsl___TermQuery"), "_common.query_dsl", 1, tt.objName)
 			require.Equal(t, tt.wantName, b.Name)
 			require.Equal(t, tt.wantGoType, b.GoType)
 			require.Equal(t, ir.TokenObject, b.TokenClass)
@@ -842,12 +842,12 @@ func TestResolveUnionTypeKeepsComposedBranch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
-			got := w.resolveUnionType(tt.schema, tt.schemaKey, "_common.query_dsl")
+			got := w.resolveUnionType(tt.schema, ir.RootKey(tt.schemaKey), "_common.query_dsl")
 			require.Equal(t, tt.wantGoType, got)
 
-			registered, ok := reg.lookup(tt.schemaKey)
+			registered, ok := reg.lookup(ir.RootKey(tt.schemaKey))
 			require.True(t, ok)
 			names := make([]string, 0, len(registered.Branches))
 			for _, b := range registered.Branches {
@@ -936,7 +936,7 @@ func TestPromoteSharedDepsIncludesUnionBranches(t *testing.T) {
 	branchType := &goType{
 		Name:      "BranchType",
 		Pkg:       ir.DefaultCoreImportPath,
-		SchemaRef: "group___BranchType",
+		SchemaRef: ir.RootKey("group___BranchType"),
 		IsShared:  false,
 	}
 	reg.register(branchType)
@@ -944,7 +944,7 @@ func TestPromoteSharedDepsIncludesUnionBranches(t *testing.T) {
 	unionType := &goType{
 		Name:      "SharedUnion",
 		Pkg:       ir.DefaultCoreImportPath,
-		SchemaRef: "_common___SharedUnion",
+		SchemaRef: ir.RootKey("_common___SharedUnion"),
 		IsShared:  true,
 		IsUnion:   true,
 		Branches: []unionBranch{
@@ -955,7 +955,7 @@ func TestPromoteSharedDepsIncludesUnionBranches(t *testing.T) {
 
 	reg.promoteSharedDeps()
 
-	promoted, ok := reg.lookup("group___BranchType")
+	promoted, ok := reg.lookup(ir.RootKey("group___BranchType"))
 	require.True(t, ok)
 	require.True(t, promoted.IsShared, "branch type should be promoted to shared")
 }
@@ -991,7 +991,7 @@ func TestRenameBranchesShadowingTypeNames(t *testing.T) {
 				{
 					Name:      "Definition",
 					GoType:    "CommonAnalysisCharFilterDefinition",
-					SchemaKey: "_common.analysis___CharFilterDefinition",
+					SchemaKey: ir.RootKey("_common.analysis___CharFilterDefinition"),
 					IsRef:     true,
 				},
 			},
@@ -1083,9 +1083,9 @@ func TestClassifyBranchInlineUnresolvable(t *testing.T) {
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: &openapi3.T{}, inFlight: make(set[ir.SchemaKey])}
 
-			b := w.classifyBranch(&openapi3.SchemaRef{Value: tt.schema}, "test___Parent", "test", 0, "")
+			b := w.classifyBranch(&openapi3.SchemaRef{Value: tt.schema}, ir.RootKey("test___Parent"), "test", 0, "")
 			require.Empty(t, b.GoType)
 			require.Empty(t, b.Name)
 		})
@@ -1146,15 +1146,18 @@ func TestRenameToSchemaLocalLeavesBranchAlone(t *testing.T) {
 		want   string
 	}{
 		{
-			// An inline child key ("<parent>.<field>") has no "___" group separator,
-			// so there is no local segment to rename to.
-			name:   "key with no group separator yields no local name",
-			branch: unionBranch{Name: "Query", GoType: "FieldValue", IsRef: true, SchemaKey: "searchBody.query"},
-			want:   "Query",
+			// An inline child key (a property of its parent) is not a root, so it
+			// has no local segment of its own to rename to.
+			name: "an inline child key yields no local name",
+			branch: unionBranch{
+				Name: "Query", GoType: "FieldValue", IsRef: true,
+				SchemaKey: ir.RootKey("search___Body").Property("query"),
+			},
+			want: "Query",
 		},
 		{
 			name:   "local name already equals the branch name",
-			branch: unionBranch{Name: "FieldValue", GoType: "FieldValue", IsRef: true, SchemaKey: "_common___FieldValue"},
+			branch: unionBranch{Name: "FieldValue", GoType: "FieldValue", IsRef: true, SchemaKey: ir.RootKey("_common___FieldValue")},
 			want:   "FieldValue",
 		},
 		{
@@ -1230,16 +1233,16 @@ components:
 			t.Parallel()
 
 			reg := newTypeRegistry(opensearchAPIPkgName)
-			w := &walker{registry: reg, spec: spec, inFlight: make(map[string]struct{})}
+			w := &walker{registry: reg, spec: spec, inFlight: make(set[ir.SchemaKey])}
 			for _, key := range tt.walkOrder {
 				w.walkSchema(&openapi3.SchemaRef{
 					Ref:   "#/components/schemas/" + key,
 					Value: spec.Components.Schemas[key].Value,
-				}, "test___Holder", "test", false)
+				}, ir.RootKey("test___Holder"), "test", false)
 			}
 			reg.resolveDiscriminatorFields()
 
-			union, ok := reg.lookup("test___Property")
+			union, ok := reg.lookup(ir.RootKey("test___Property"))
 			require.True(t, ok, "union type should be registered")
 			require.NotNil(t, union.Discriminator)
 			require.Len(t, union.Branches, 2)

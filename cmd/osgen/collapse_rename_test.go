@@ -11,6 +11,8 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/require"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 // aliasRefTo builds a bare `allOf: [$ref target]` schema, the shape the spec uses
@@ -33,10 +35,10 @@ func objectSchema() *openapi3.SchemaRef {
 func collapsedRegistry(t *testing.T, target string, aliases ...string) (*typeRegistry, *goType) {
 	t.Helper()
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	typ, ok := reg.register(&goType{Name: schemaTypeName(target, false), SchemaRef: target})
+	typ, ok := reg.register(&goType{Name: schemaTypeName(ir.RootKey(target), false), SchemaRef: ir.RootKey(target)})
 	require.True(t, ok)
 	for _, a := range aliases {
-		reg.aliasRef(a, typ)
+		reg.aliasRef(ir.RootKey(a), typ)
 	}
 	return reg, typ
 }
@@ -77,7 +79,7 @@ func TestRenameCollapsedAliases(t *testing.T) {
 
 				require.Equal(t, "CommonAggregationsAdjacencyMatrixAggregate", typ.Name)
 				// Both refs still resolve to the one type, under the new name.
-				viaAlias, ok := reg.lookup(alias)
+				viaAlias, ok := reg.lookup(ir.RootKey(alias))
 				require.True(t, ok)
 				require.Same(t, typ, viaAlias)
 				byName, ok := reg.lookupByName("CommonAggregationsAdjacencyMatrixAggregate")
@@ -154,7 +156,7 @@ func TestRenameCollapsedAliases(t *testing.T) {
 
 				holder, ok := reg.register(&goType{
 					Name:      "Holder",
-					SchemaRef: "_common.aggregations___Holder",
+					SchemaRef: ir.RootKey("_common.aggregations___Holder"),
 					Fields: []goField{
 						{GoName: "Bare", GoType: oldGo},
 						{GoName: "Slice", GoType: "[]" + oldGo},
@@ -195,33 +197,53 @@ func TestDescendantRenames(t *testing.T) {
 	t.Parallel()
 
 	const target = "_core.search___SearchResult"
+	targetKey := ir.RootKey(target)
 
 	tests := []struct {
 		name      string
 		typeName  string
-		schemaRef string
+		schemaRef ir.SchemaKey
 		wantNew   string // "" means it must not be renamed
 	}{
 		{
 			name:      "type keyed beneath the target is a descendant",
 			typeName:  "SearchResultHits",
-			schemaRef: target + ".hits",
+			schemaRef: targetKey.Property("hits"),
 			wantNew:   "SearchResponseHits",
+		},
+		{
+			name:      "union branch keyed beneath the target is a descendant",
+			typeName:  "SearchResultObject0",
+			schemaRef: targetKey.Branch("Object0"),
+			wantNew:   "SearchResponseObject0",
 		},
 		{
 			name:      "separate schema sharing the name prefix is not",
 			typeName:  "SearchResultJSONValue",
-			schemaRef: "_core.search___SearchResultJSONValue",
+			schemaRef: ir.RootKey("_core.search___SearchResultJSONValue"),
+		},
+		{
+			// A root whose name joins to the same string as the target's "hits"
+			// property is a different schema. Matching joined strings could not
+			// tell the two apart.
+			name:      "separate schema whose name renders as a property of the target is not",
+			typeName:  "SearchResultHits",
+			schemaRef: ir.RootKey(target + ".hits"),
+		},
+		{
+			name:      "the target's own array items are not",
+			typeName:  "SearchResultItem",
+			schemaRef: targetKey.Item(),
 		},
 		{
 			name:      "the target itself is not its own descendant",
 			typeName:  "SearchResult",
-			schemaRef: target,
+			schemaRef: targetKey,
 		},
 		{
 			name:      "nested type whose name does not carry the prefix is left alone",
 			typeName:  "ShardStatistics",
-			schemaRef: target + ".shards",
+			schemaRef: targetKey.Property("shards"),
 		},
 	}
 
@@ -232,7 +254,7 @@ func TestDescendantRenames(t *testing.T) {
 			typ, ok := reg.register(&goType{Name: tt.typeName, SchemaRef: tt.schemaRef})
 			require.True(t, ok)
 
-			got := descendantRenames(reg, target, "SearchResult", "SearchResponse", make(set[string]))
+			got := descendantRenames(reg, targetKey, "SearchResult", "SearchResponse", make(set[string]))
 
 			if tt.wantNew == "" {
 				require.Empty(t, got)
@@ -278,7 +300,7 @@ func TestDescendantRenamesYieldsOnNameConflict(t *testing.T) {
 				t.Helper()
 				_, ok := reg.register(&goType{
 					Name:      "SearchResponseHits",
-					SchemaRef: "_core.search___SearchResponseHits",
+					SchemaRef: ir.RootKey("_core.search___SearchResponseHits"),
 				})
 				require.True(t, ok)
 				return make(set[string])
@@ -292,12 +314,12 @@ func TestDescendantRenamesYieldsOnNameConflict(t *testing.T) {
 			reg := newTypeRegistry(opensearchAPIPkgName)
 			descendant, ok := reg.register(&goType{
 				Name:      "SearchResultHits",
-				SchemaRef: target + ".hits",
+				SchemaRef: ir.RootKey(target).Property("hits"),
 			})
 			require.True(t, ok)
 			taken := tt.setup(t, reg)
 
-			require.Empty(t, descendantRenames(reg, target, oldName, newName, taken))
+			require.Empty(t, descendantRenames(reg, ir.RootKey(target), oldName, newName, taken))
 			require.Equal(t, "SearchResultHits", descendant.Name,
 				"the descendant keeps its old name rather than colliding")
 		})
@@ -340,7 +362,7 @@ func TestPlannedRenamesGuards(t *testing.T) {
 			setup: func(t *testing.T, alias, target string) *typeRegistry {
 				t.Helper()
 				reg, _ := collapsedRegistry(t, target)
-				_, ok := reg.register(&goType{Name: schemaTypeName(alias, false), SchemaRef: alias})
+				_, ok := reg.register(&goType{Name: schemaTypeName(ir.RootKey(alias), false), SchemaRef: ir.RootKey(alias)})
 				require.True(t, ok)
 				return reg
 			},
@@ -361,8 +383,8 @@ func TestPlannedRenamesGuards(t *testing.T) {
 				t.Helper()
 				reg, _ := collapsedRegistry(t, target, alias)
 				_, ok := reg.register(&goType{
-					Name:      schemaTypeName(alias, false),
-					SchemaRef: "_core.search___Unrelated",
+					Name:      schemaTypeName(ir.RootKey(alias), false),
+					SchemaRef: ir.RootKey("_core.search___Unrelated"),
 				})
 				require.True(t, ok)
 				return reg
@@ -411,9 +433,9 @@ func TestPlannedRenamesOneNameWins(t *testing.T) {
 		targetTwo: objectSchema(),
 	}}}
 	reg, _ := collapsedRegistry(t, targetOne, aliasOne)
-	typTwo, ok := reg.register(&goType{Name: schemaTypeName(targetTwo, false), SchemaRef: targetTwo})
+	typTwo, ok := reg.register(&goType{Name: schemaTypeName(ir.RootKey(targetTwo), false), SchemaRef: ir.RootKey(targetTwo)})
 	require.True(t, ok)
-	reg.aliasRef(aliasTwo, typTwo)
+	reg.aliasRef(ir.RootKey(aliasTwo), typTwo)
 
 	renames := plannedRenames(spec, reg)
 
@@ -440,9 +462,9 @@ func TestPlannedRenamesSortsByOldName(t *testing.T) {
 		searchTarget: objectSchema(),
 	}}}
 	reg, _ := collapsedRegistry(t, aggTarget, aggAlias)
-	searchTyp, ok := reg.register(&goType{Name: schemaTypeName(searchTarget, false), SchemaRef: searchTarget})
+	searchTyp, ok := reg.register(&goType{Name: schemaTypeName(ir.RootKey(searchTarget), false), SchemaRef: ir.RootKey(searchTarget)})
 	require.True(t, ok)
-	reg.aliasRef(searchAlias, searchTyp)
+	reg.aliasRef(ir.RootKey(searchAlias), searchTyp)
 
 	renames := plannedRenames(spec, reg)
 
@@ -812,11 +834,11 @@ func TestRewriteTypeRefsLeavesUnnameableExpressionsAlone(t *testing.T) {
 	t.Parallel()
 
 	reg := newTypeRegistry(opensearchAPIPkgName)
-	old, ok := reg.register(&goType{Name: "OldName", SchemaRef: "pkg___Old"})
+	old, ok := reg.register(&goType{Name: "OldName", SchemaRef: ir.RootKey("pkg___Old")})
 	require.True(t, ok)
 	holder, ok := reg.register(&goType{
 		Name:      "Holder",
-		SchemaRef: "pkg___Holder",
+		SchemaRef: ir.RootKey("pkg___Holder"),
 		Fields: []goField{
 			{GoName: "Empty", GoType: ""},
 			{GoName: "Renamed", GoType: "OldName"},

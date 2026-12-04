@@ -216,7 +216,7 @@ func TestCollectTagShadows(t *testing.T) {
 			spec: &ir.Spec{
 				Operations: []*ir.Operation{{
 					Group: "search",
-					Response: &ir.Type{Name: "SearchResp", SchemaRef: "_core.search___SearchResp", Fields: []ir.Field{
+					Response: &ir.Type{Name: "SearchResp", SchemaRef: ir.RootKey("_core.search___SearchResp"), Fields: []ir.Field{
 						embed("Base"),
 						tagged("Hits", "hits", "json.RawMessage"),
 					}},

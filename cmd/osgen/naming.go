@@ -12,6 +12,8 @@ import (
 	"go/types"
 	"sort"
 	"strings"
+
+	"github.com/opensearch-project/opensearch-go/cmd/osgen/v5/ir"
 )
 
 // idiomaticAbbreviations rewrites non-idiomatic substrings produced
@@ -399,9 +401,14 @@ func isPredeclaredIdent(s string) bool {
 // de-stutter for operation-specific types and prefix-free naming for shared
 // _common___ types.
 //
+// The name is derived from the key's joined form (see ir.SchemaKey.String), so
+// two keys that join alike derive one name. That is a name collision, which the
+// registry reports, not two schemas made one.
+//
 // When isRespBody is true, the function returns the response body type name
 // (e.g. "ClusterHealthResp") regardless of the local schema name.
-func schemaTypeName(schemaKey string, isRespBody bool) string {
+func schemaTypeName(key ir.SchemaKey, isRespBody bool) string {
+	schemaKey := key.String()
 	// An explicit override wins over the heuristics below. Overrides break name
 	// collisions the heuristics cannot resolve on their own; each entry documents
 	// the specific clash it resolves. A ref may be reached both as a response body
