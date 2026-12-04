@@ -64,13 +64,18 @@ func validClusterHealthResponse() string {
 }
 
 // newTestClient creates a minimal Client suitable for health check testing with the given transport.
-// Uses small timeouts and zero jitter for fast, deterministic tests.
-func newTestClient(transport http.RoundTripper) *Transport {
+// Uses small timeouts and zero jitter for fast, deterministic tests. The transport's context
+// ends with the test.
+func newTestClient(t *testing.T, transport http.RoundTripper) *Transport {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
 	return &Transport{
 		transport:             transport,
 		healthCheckTimeout:    1 * time.Second,
 		healthCheckJitter:     0.0,
 		maxRetryClusterHealth: 50 * time.Millisecond,
+		ctx:                   ctx,
+		cancelFunc:            cancel,
 	}
 }
 
@@ -202,7 +207,7 @@ func TestProbeClusterHealth_Success(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	require.True(t, conn.clusterHealthPending())
 
@@ -239,7 +244,7 @@ func TestProbeClusterHealth_Forbidden(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	require.True(t, conn.clusterHealthPending())
 
@@ -267,7 +272,7 @@ func TestProbeClusterHealth_Unauthorized(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	client.probeClusterHealthLocal(t.Context(), conn, serverURL, nil)
 
@@ -283,7 +288,7 @@ func TestProbeClusterHealth_TransientError(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	require.True(t, conn.clusterHealthPending())
 
@@ -323,7 +328,7 @@ func TestDefaultHealthCheck_PromotesToClusterHealth(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	ctx := context.Background()
 
@@ -359,6 +364,108 @@ func TestDefaultHealthCheck_PromotesToClusterHealth(t *testing.T) {
 	require.Equal(t, healthCallsBefore+1, healthCalls.Load(), "second call should hit /_cluster/health")
 }
 
+// TestDefaultHealthCheck_ProbeRunsOnTransportContext checks that the async
+// cluster-health probe follows the transport's context, not the health check's:
+// canceling the health check's context once the probe is out does not stop it,
+// from either place DefaultHealthCheck launches it, and closing the transport does.
+func TestDefaultHealthCheck_ProbeRunsOnTransportContext(t *testing.T) {
+	t.Parallel()
+
+	markRetryDue := func(conn *Connection) {
+		conn.setLifecycleBit(lcClusterHealthProbed)
+		conn.mu.Lock()
+		conn.mu.clusterHealthCheckedAt = time.Now().Add(-10 * time.Second)
+		conn.mu.Unlock()
+	}
+
+	tests := []struct {
+		name string
+		// setup puts the connection in the state that makes DefaultHealthCheck launch the probe.
+		setup func(*Connection)
+		// closeTransport cancels the transport's context instead of the health check's.
+		closeTransport bool
+		wantHealth     bool
+	}{
+		{name: "never probed, health check context canceled", setup: func(*Connection) {}, wantHealth: true},
+		{name: "retry after unavailable, health check context canceled", setup: markRetryDue, wantHealth: true},
+		{name: "never probed, transport closed", setup: func(*Connection) {}, closeTransport: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var healthCalls atomic.Int64
+			probeStarted, markProbeStarted := context.WithCancel(t.Context())
+			probeReleased, releaseProbe := context.WithCancel(t.Context())
+			t.Cleanup(releaseProbe)
+			probeAborted, markProbeAborted := context.WithCancel(t.Context())
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(validOpenSearchRootResponse()))
+				case "/_cluster/health":
+					healthCalls.Add(1)
+					markProbeStarted()
+					select {
+					case <-probeReleased.Done():
+					case <-r.Context().Done():
+						markProbeAborted()
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(validClusterHealthResponse()))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			serverURL, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			conn := &Connection{URL: serverURL}
+			tt.setup(conn)
+			client := newTestClient(t, server.Client().Transport)
+
+			callerCtx, cancelCaller := context.WithCancel(t.Context())
+			t.Cleanup(cancelCaller)
+			resp, err := client.DefaultHealthCheck(callerCtx, conn, serverURL)
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			if resp.Body != nil {
+				require.NoError(t, resp.Body.Close())
+			}
+
+			select {
+			case <-probeStarted.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for async cluster-health probe to start")
+			}
+
+			if tt.closeTransport {
+				client.cancelFunc()
+				select {
+				case <-probeAborted.Done():
+				case <-time.After(2 * time.Second):
+					t.Fatal("closing the transport must abort the in-flight probe")
+				}
+			} else {
+				cancelCaller()
+				releaseProbe()
+				require.Eventually(t, conn.hasClusterHealth, 2*time.Second, 10*time.Millisecond,
+					"probe must complete after the health check's context is canceled")
+			}
+
+			require.Equal(t, tt.wantHealth, conn.hasClusterHealth())
+			require.Equal(t, int64(1), healthCalls.Load())
+		})
+	}
+}
+
 func TestDefaultHealthCheck_FallbackOnPermissionRevoked(t *testing.T) {
 	// Start with cluster health available, then simulate permission revocation
 	var returnForbidden atomic.Bool
@@ -386,7 +493,7 @@ func TestDefaultHealthCheck_FallbackOnPermissionRevoked(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	ctx := context.Background()
 
@@ -459,7 +566,7 @@ func TestDefaultHealthCheck_RetryAfterMaxRetry(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 	// Use a large retry interval so the baseline HTTP round-trip
 	// (which runs before the elapsed check) can't race past it.
 	client.maxRetryClusterHealth = 5 * time.Second
@@ -528,7 +635,7 @@ func TestDefaultHealthCheck_NilConnection(t *testing.T) {
 	defer server.Close()
 
 	serverURL, _ := url.Parse(server.URL)
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	ctx := context.Background()
 
@@ -564,7 +671,7 @@ func TestDefaultHealthCheck_DisabledClusterHealthProbing(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 	// maxRetryClusterHealth was set to 0 by New() when Config value is <0
 	// (disable probing entirely means the resolved value is 0)
 	client.maxRetryClusterHealth = 0
@@ -634,7 +741,7 @@ func TestHealthCheckRequestModifier(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 	client.healthCheckRequestModifier = func(req *http.Request) {
 		req.Header.Set("X-Custom-Auth", "bearer-token-123")
 	}
@@ -1056,7 +1163,7 @@ func TestClusterHealthCheck_TransientFallback(t *testing.T) {
 
 	serverURL, _ := url.Parse(server.URL)
 	conn := &Connection{URL: serverURL}
-	client := newTestClient(server.Client().Transport)
+	client := newTestClient(t, server.Client().Transport)
 
 	// Pre-set as having cluster health
 	conn.setLifecycleBit(lcClusterHealthProbed | lcClusterHealthAvailable)
