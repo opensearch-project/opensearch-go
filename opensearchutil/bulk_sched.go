@@ -197,6 +197,10 @@ type nodeState struct {
 	rate rateTracker
 	// sink serves documents that belong to no shard.
 	sink *shardState
+	// windowHeld is the pump pass in which a sealed buffer for the node was held
+	// back by windowBytes alone. The node takes nothing else in that pass, and
+	// sealFullest seals nothing for it until a later pass finds it free; see mayGo.
+	windowHeld uint64
 	// stats holds the node's statistics as atomics, for GetTargetStats to read.
 	stats nodeAtomicStats
 }
@@ -679,9 +683,10 @@ func (s *scheduler) countRouterNodes() {
 
 // sealFullest seals the fullest open buffer that can go out at once: its shard has
 // no earlier buffer unfinished, it does not hold documents that wait for an earlier
-// buffer with their key (see followerFor), and its node has room for it; see
-// nodeHasRoom. The shard's test is stricter
-// than pump's, which only waits for an earlier request to be out. Sealing a buffer
+// buffer with their key (see followerFor), its node has room for it (see
+// nodeHasRoom), and no buffer queued for the node waits for its byte window (see
+// mayGo). The shard's test is stricter than pump's, which only waits for an
+// earlier request to be out. Sealing a buffer
 // that cannot go out frees nothing, because it only queues until the requests ahead
 // of it are answered, and it splits the batch it was becoming into small requests.
 // When one of those requests is answered, complete looks again.
@@ -693,10 +698,15 @@ func (s *scheduler) countRouterNodes() {
 // buffer with one of their ids, do not count against the node's room, since they are
 // not going out either: counting them would let one stalled shard's queue keep every
 // other shard's buffers open.
-func (s *scheduler) sealFullest(trigger flushTrigger) {
+func (s *scheduler) sealFullest() {
 	var fullest *buffer
 
 	for _, n := range s.nodes {
+		if n.windowHeld != 0 && n.windowHeld == s.pass {
+			// A buffer queued for the node waits for its byte window; a smaller one
+			// sealed now would go out in the room it waits for.
+			continue
+		}
 		for b := range n.opens {
 			if b.shard.blocked() || !b.ready() || !s.nodeHasRoom(n, b.bytes) {
 				continue
@@ -708,7 +718,7 @@ func (s *scheduler) sealFullest(trigger flushTrigger) {
 	}
 
 	if fullest != nil {
-		s.seal(fullest, trigger, s.bi.config.Context)
+		s.seal(fullest, flushPressure, s.bi.config.Context)
 	}
 }
 
@@ -760,12 +770,18 @@ func (s *scheduler) pump() {
 
 // mayGo reports whether sealed buffer b may be sent now, in pass s.pass: its shard
 // has no request out and no earlier buffer passed over in this pass, its node has
-// room, and it follows no buffer that has not finished. A buffer passed over for its
-// shard or its node marks the shard, so that the shard's later buffers keep their
-// place behind it. It must be called with the lock held.
+// room and is not held, and it follows no buffer that has not finished. A buffer
+// passed over for its shard or its node marks the shard, so that the shard's later
+// buffers keep their place behind it. It must be called with the lock held.
+//
+// A buffer that may go but for its node's byte window holds the node: the node's
+// later buffers wait behind it in this pass, however small. Without that, smaller
+// buffers would go out in the room it waits for, and while they kept coming the
+// node would never have room enough for it. Held, the node's requests out are
+// answered, and it goes when it fits or when nothing else is out.
 func (s *scheduler) mayGo(b *buffer) bool {
-	ss := b.shard
-	if ss.skipped == s.pass || (ss.ordered && ss.inflight > 0) || !s.nodeHasRoom(b.node, b.bytes) {
+	ss, ns := b.shard, b.node
+	if ss.skipped == s.pass || (ss.ordered && ss.inflight > 0) || ns.windowHeld == s.pass {
 		ss.skipped = s.pass
 
 		return false
@@ -773,7 +789,20 @@ func (s *scheduler) mayGo(b *buffer) bool {
 
 	// Waiting for an earlier buffer does not hold up the buffers behind it,
 	// which do not share its documents unless they follow it in turn.
-	return b.ready()
+	if !b.ready() {
+		return false
+	}
+
+	if !s.nodeHasRoom(ns, b.bytes) {
+		ss.skipped = s.pass
+		if s.hasWorker(ns) && ns.inflight < s.nodeReqLimit() {
+			ns.windowHeld = s.pass
+		}
+
+		return false
+	}
+
+	return true
 }
 
 // pumpRound sends at most one buffer to each node, the oldest that may go, the
@@ -947,7 +976,7 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 	// If Add is still waiting for memory this request did not free enough, send the
 	// next fullest buffer, if a slot is still free for it.
 	if s.bi.budget.waiting() > 0 {
-		s.sealFullest(flushPressure)
+		s.sealFullest()
 	}
 
 	s.Unlock()
@@ -962,7 +991,7 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 		s.inflight--
 		s.pump()
 		if s.bi.budget.waiting() > 0 {
-			s.sealFullest(flushPressure)
+			s.sealFullest()
 		}
 		s.Unlock()
 	}
@@ -1019,7 +1048,7 @@ func (s *scheduler) relieve() {
 	s.Lock()
 	defer s.Unlock()
 
-	s.sealFullest(flushPressure)
+	s.sealFullest()
 }
 
 // drain seals every open buffer, as sent for trigger, and waits for every buffer

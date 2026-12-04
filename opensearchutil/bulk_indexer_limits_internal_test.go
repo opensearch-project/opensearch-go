@@ -474,3 +474,88 @@ func TestBulkIndexerNumWorkersDoesNotCapOneNode(t *testing.T) {
 		})
 	}
 }
+
+// TestBulkIndexerByteWindowDoesNotLetSmallBuffersOvertakeALargeOne: a buffer that
+// does not fit its node's byte window waits for the requests out to be answered.
+// Smaller buffers for the same node, sealed after it, wait behind it rather than go
+// out in the room it is waiting for: otherwise a stream of them could keep the node
+// from ever being free enough for it. When Add waits for memory, no buffer for that
+// node is sealed early to overtake it either.
+func TestBulkIndexerByteWindowDoesNotLetSmallBuffersOvertakeALargeOne(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster(map[string]ShardMap{"big": DefaultShardMap(4)}, "n0")
+	cluster.setWindow(8, false)
+	server := newFakeServer(cluster)
+	server.gate = make(chan struct{})
+	server.entered = make(chan string, 8)
+
+	ids := make([][]string, 4)
+	for shard := range ids {
+		ids[shard] = idsOnShard(t, cluster, "big", shard, 4)
+	}
+	// The large buffer is shard 1's four documents; the window has room for them
+	// alone, and a buffer is sealed when it holds them.
+	var large int64
+	for i, id := range ids[1] {
+		large += docBytes("big", id, 100+i)
+	}
+	bi := newBulkClient(t, server, BulkIndexerConfig{
+		FlushBytes:    int(large),
+		TargetBytes:   int(large),
+		FlushInterval: time.Hour,
+		Sizing:        BulkSizing{Shard: ShardFixed, Target: TargetFixed},
+	})
+	indexer := bi.(*bulkClient)
+
+	add := func(shard, n, seq int) {
+		for i, id := range ids[shard][:n] {
+			addDoc(t, bi, "big", id, seq+i)
+		}
+	}
+	seal := func(shard int) {
+		indexer.sched.Lock()
+		defer indexer.sched.Unlock()
+		indexer.sched.seal(indexer.sched.shards[shardKey{index: "big", shard: shard}].open, flushRequested, t.Context())
+	}
+
+	// Shard 0 sends a small request, which holds part of the window.
+	add(0, 1, 0)
+	seal(0)
+	receive(t, server.entered)
+
+	// Shard 1 fills its buffer, which does not fit beside it, and shard 2 seals
+	// one document, which would.
+	add(1, 4, 100)
+	add(2, 1, 200)
+	seal(2)
+
+	indexer.sched.Lock()
+	queued := len(indexer.sched.sealed)
+	indexer.sched.Unlock()
+	require.Equal(t, 2, queued, "the large buffer and the small one behind it are both held")
+	select {
+	case <-server.entered:
+		require.FailNow(t, "the small buffer must not overtake the large one")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Shard 3 holds an open buffer of one; pressure on memory must not send it.
+	add(3, 1, 300)
+	indexer.sched.Lock()
+	indexer.sched.pump()
+	indexer.sched.sealFullest()
+	opens := len(indexer.sched.nodes["n0"].opens)
+	indexer.sched.Unlock()
+	require.Equal(t, 1, opens, "nothing is sealed early for a node a large buffer is waiting on")
+
+	server.gate <- struct{}{} // Shard 0's request is answered, and the large buffer goes.
+	receive(t, server.entered)
+	reqs := server.requests()
+	require.Len(t, reqs, 2)
+	require.Len(t, reqs[1].actions, 4, "the large buffer goes first")
+
+	close(server.gate)
+	require.NoError(t, bi.Close(t.Context()))
+	require.Len(t, server.requests(), 4)
+}
