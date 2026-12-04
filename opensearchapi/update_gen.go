@@ -280,6 +280,7 @@ func (r *UpdateResp) WriteShardFailures() *ShardFailureError {
 		Operation:    OperationUpdate,
 		FailedShards: r.Shards.Failed,
 		TotalShards:  r.Shards.Total,
+		Failures:     r.Shards.Failures,
 	}
 }
 

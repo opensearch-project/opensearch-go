@@ -215,6 +215,7 @@ func (r *CreateResp) WriteShardFailures() *ShardFailureError {
 		Operation:    OperationCreate,
 		FailedShards: r.Shards.Failed,
 		TotalShards:  r.Shards.Total,
+		Failures:     r.Shards.Failures,
 	}
 }
 
