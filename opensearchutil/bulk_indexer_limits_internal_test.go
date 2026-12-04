@@ -391,6 +391,7 @@ func idsOnNode(t *testing.T, cluster *fakeCluster, index, node string, n int) []
 
 	return ids
 }
+
 // TestBulkIndexerByteWindowDoesNotLetSmallBuffersOvertakeALargeOne: a buffer that
 // does not fit its node's byte window waits for the requests out to be answered.
 // Smaller buffers for the same node, sealed after it, wait behind it rather than go

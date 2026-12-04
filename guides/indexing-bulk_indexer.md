@@ -48,13 +48,13 @@ A bulk client created for each job throws away what it learned about the nodes, 
 
 The five governors, and the signal that drives each:
 
-| Governor              | Holds back                                                               | Driven by                                                        |
-| --------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `MaxMemoryBytes`      | `Add`, once the bulk client holds this much                              | nothing: fixed                                                   |
-| One request per shard | a shard's next buffer, until its request is answered                     | nothing: fixed, to keep each shard's documents in order          |
-| Shard buffer size     | how much a shard collects before it is sent, up to `FlushBytes`          | the shard's write latency, compared with its node's other shards |
-| Node window           | bytes in flight to a node                                                | 429s from that node                                              |
-| Node request limit    | requests in flight to a node: `NumWorkers`, or `GOMAXPROCS` when it is 0 | nothing: fixed                                                   |
+| Governor              | Holds back                                                                                                    | Driven by                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `MaxMemoryBytes`      | `Add`, once the bulk client holds this much                                                                   | nothing: fixed                                                   |
+| One request per shard | a shard's next buffer, until its request is answered                                                          | nothing: fixed, to keep each shard's documents in order          |
+| Shard buffer size     | how much a shard collects before it is sent, up to `FlushBytes`                                               | the shard's write latency, compared with its node's other shards |
+| Node window           | bytes in flight to a node                                                                                     | 429s from that node                                              |
+| `NumWorkers`          | requests in flight to every node together, when set; one node never takes the last one while there are others | nothing: fixed                                                   |
 
 The node's write thread pool, as the transport tracks it, is a signal and governs nothing. The bulk client uses it to choose where documents that belong to no shard go, to start a shard's buffer small on an overloaded node, and to hold a node window's growth for a few requests when the node starts refusing writes.
 
@@ -339,7 +339,7 @@ The size of each step comes from a PID controller on the shard's normalized slow
 
 The node window is a number of bytes: the total size of the requests the bulk client has sent to a node that the node has not answered yet. A sealed buffer that would take the node past its window waits until requests complete and it fits. When nothing is in flight to the node, one buffer is sent whatever its size, so a node is never starved. A waiting buffer still counts against `MaxMemoryBytes`, which is what eventually makes `Add` wait.
 
-The node window limits bytes, not requests. The number of requests in flight to a node is a separate governor, the node request limit: `NumWorkers`, or `GOMAXPROCS` when `NumWorkers` is 0. `GOMAXPROCS` follows a container's CPU limit, where the machine's CPU count does not, provided the program's `go.mod` declares Go 1.25 or later (older programs can set `GODEBUG=containermaxprocs=1`).
+The node window limits bytes, not requests, and nothing limits the number of requests in flight to a node. A request in flight waits on the network and the node, not on a local CPU, so the local CPU count says nothing about how many a node can take; one request per shard, the shard buffer sizes and the node window do, and `MaxMemoryBytes` bounds what is in flight to every node together. `NumWorkers`, when set, caps the requests in flight to every node together. While there is more than one node, no node takes the last of them, so a node that stops answering does not stop the others, and when there are fewer than the queue could use, the nodes get them in turn, the node with the fewest out first. Set it to protect something local, such as a limit on open files or a proxy in the path.
 
 The transport also tracks a window for each node's write thread pool. That one is a signal, not a governor. The transport uses it to rank nodes when it routes a request, and the bulk client uses it the same way, to choose the node for documents that belong to no shard. It would make a poor governor. It changes only when the transport polls node statistics, seconds apart. It never exceeds the pool's thread count, so it would leave the node's queue empty between requests. And it shrinks whenever every thread is busy with work queued, which is exactly how a node looks when it is taking bulk requests as fast as it can. Busy is not overloaded. A 429 is what says a node is overloaded, and a 429 is what shrinks the node window.
 
@@ -419,7 +419,7 @@ The two controllers are independent, and either can be turned off on its own:
 | `Sizing.Shard`, or `OPENSEARCH_GO_BULK_SHARD` | `ShardPID` (`pid`): a shard's buffer follows how quickly the node serves its requests. `ShardFixed` (`fixed`): every buffer is `FlushBytes`, and the PID gains have no effect. | `ShardPID` |
 | `Sizing.Target`, or `OPENSEARCH_GO_BULK_TARGET` | `TargetAIMD` (`aimd`): a node's window is shrunk when the node answers with a 429, and grows back slowly. `TargetFixed` (`fixed`): the window stays where it started, at `TargetBytes` or `MaxMemoryBytes`, and a 429 does not shrink it. | `TargetAIMD` |
 
-The zero values, `ShardUnset` and `TargetUnset`, select the defaults. With both turned off, every buffer is sent at `FlushBytes` and the node window never changes. Either way, the governors that do not adapt still apply: no more than `NumWorkers` requests are in flight to a node, as described under [The node-window controller](#the-node-window-controller).
+The zero values, `ShardUnset` and `TargetUnset`, select the defaults. With both turned off, every buffer is sent at `FlushBytes` and the node window never changes. Either way, the governors that do not adapt still apply: one request per shard, `MaxMemoryBytes`, and `NumWorkers` when set, as described under [The node-window controller](#the-node-window-controller).
 
 A gain set to `0` through its environment variable turns that term off. In code, a `Sizing.PID` left at its zero value selects the default gains, so all three cannot be set to `0` in code; through the environment they can, and then no step changes the size. To keep shard buffers at a constant size, use `ShardFixed` instead.
 

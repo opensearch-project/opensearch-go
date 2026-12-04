@@ -142,29 +142,27 @@ func sealedWaiting(bi BulkIndexer) int {
 	return len(sched.sealed)
 }
 
-// TestBulkIndexerWithoutAShardMapKeepsOneRequestPerCPUOut: with no shard map the
-// bulk client has one node standing for the cluster, and the transport reports no window
-// for it. When NumWorkers is not set the node's request window is GOMAXPROCS, the CPUs
-// the program may use, which follows a container's CPU limit, and that window
-// is then the only cap on requests out, so a cluster of any size is not held to what
-// one or two requests carry. (With NumWorkers set, the window and the global cap are
-// the same number and cannot be told apart.)
-func TestBulkIndexerWithoutAShardMapKeepsOneRequestPerCPUOut(t *testing.T) {
+// TestBulkIndexerWithoutAShardMapIsNotHeldToTheCPUs: with no shard map the bulk
+// client has one node standing for the cluster, and the transport reports no window
+// for it. Nothing caps the requests to it by count, and least of all the local CPUs:
+// a request out waits on the network and the cluster, not on a CPU here. Every
+// sealed buffer goes out at once, more than GOMAXPROCS of them, and only
+// MaxMemoryBytes, the byte window and NumWorkers, when set, hold them back.
+func TestBulkIndexerWithoutAShardMapIsNotHeldToTheCPUs(t *testing.T) {
 	t.Parallel()
 
-	want := runtime.GOMAXPROCS(0)
+	want := 2*runtime.GOMAXPROCS(0) + 4
 
 	server := newFakeServer(newFakeCluster(nil, "n0"))
 	server.gate = make(chan struct{})
-	server.entered = make(chan string, want+8)
+	server.entered = make(chan string, want)
 
 	// One byte sends every document as a request of its own.
 	bi := newBulkClient(t, server, BulkIndexerConfig{
 		ShardRouter: NoShardRouter, FlushBytes: 1, FlushInterval: time.Hour,
 	})
 
-	const extra = 4
-	for i := range want + extra {
+	for i := range want {
 		addDoc(t, bi, "idx", fmt.Sprint("d", i), i)
 	}
 	for i := range want {
@@ -174,8 +172,7 @@ func TestBulkIndexerWithoutAShardMapKeepsOneRequestPerCPUOut(t *testing.T) {
 			require.FailNow(t, "requests must be out together", "only %d of %d", i, want)
 		}
 	}
-	require.Eventually(t, func() bool { return sealedWaiting(bi) == extra },
-		10*time.Second, 10*time.Millisecond, "the rest wait for the window")
+	require.Zero(t, sealedWaiting(bi), "none waits")
 
 	close(server.gate)
 	require.NoError(t, bi.Close(t.Context()))

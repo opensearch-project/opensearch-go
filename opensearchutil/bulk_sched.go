@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -206,24 +205,23 @@ type nodeState struct {
 }
 
 // windowReqs is how many requests the node's write pool has room for, as the
-// transport tracks it: the pool's window, maxReqs when the transport reports none,
-// and 1 while the node is reported refusing writes, never more than maxReqs. It
-// ranks nodes and does not cap requests. The transport updates it once per node
-// statistics poll, keeps it at or below the pool's thread count, and halves it when
-// the pool's queue reaches half its capacity or grows by more than the pool's
-// thread count between polls.
-// Requests to a node are capped by nodeReqLimit, and a 429 shrinks windowBytes.
-func (ns *nodeState) windowReqs(maxReqs int) int {
+// transport tracks it: the pool's window, 1 while the node is reported refusing
+// writes, and 0 when the transport reports none. It chooses the node for documents
+// that belong to no shard and does not cap requests. The transport updates it once
+// per node statistics poll, keeps it at or below the pool's thread count, and
+// halves it when the pool's queue reaches half its capacity or grows by more than
+// the pool's thread count between polls.
+//
+// Nothing caps the requests to one node by count. A shard has one request out at
+// a time, its buffer is sized from its latency, a 429 shrinks windowBytes, and
+// MaxMemoryBytes bounds what is out to every node together.
+func (ns *nodeState) windowReqs() int {
 	p := ns.node.pool()
-	n := p.Window
-	if n <= 0 {
-		n = maxReqs
-	}
 	if p.Overloaded {
-		n = 1
+		return 1
 	}
 
-	return min(n, maxReqs)
+	return max(p.Window, 0)
 }
 
 // peerLevel is what the shard is measured against: the mean level of the node's
@@ -256,9 +254,11 @@ func (ns *nodeState) overloaded() bool {
 }
 
 // windowHasReqCap reports whether the node's write pool has room for one more
-// request, with the window capped at maxReqs; see windowReqs.
-func (ns *nodeState) windowHasReqCap(maxReqs int) bool {
-	return ns.inflight+ns.queued < ns.windowReqs(maxReqs)
+// request; see windowReqs. A node the transport reports no window for always has.
+func (ns *nodeState) windowHasReqCap() bool {
+	n := ns.windowReqs()
+
+	return n == 0 || ns.inflight+ns.queued < n
 }
 
 // scheduler owns every buffer from the moment its first document is added to the
@@ -377,26 +377,10 @@ func (s *scheduler) shardFor(key shardKey) *shardState {
 	return ss
 }
 
-// nodeReqLimit is the most requests the bulk client keeps in flight to one node:
-// NumWorkers when the caller set it, and otherwise GOMAXPROCS. A smaller number
-// would cap a cluster of many nodes at what one slow request at a time can carry.
-//
-// GOMAXPROCS and not runtime.NumCPU, because GOMAXPROCS follows a container's CPU
-// limit and NumCPU does not: a pod held to two CPUs on a large host would keep
-// dozens of requests out. It is read each time, so a bulk client follows a limit
-// that changes.
-func (s *scheduler) nodeReqLimit() int {
-	if s.bi.config.NumWorkers > 0 {
-		return s.bi.config.NumWorkers
-	}
-
-	return runtime.GOMAXPROCS(0)
-}
-
 // sinkNode picks the node for documents that belong to no shard: it keeps filling
 // the buffer it has, and starts the next on the nearest node with room, moving on
-// to the next nearest only when the nearest has all the requests out it is
-// allowed. That sends a stream of unrouted documents in large buffers to as few
+// to the next nearest only when the nearest's write pool, as the transport reports
+// it, has no room; see windowHasReqCap. That sends a stream of unrouted documents in large buffers to as few
 // nodes as will take them, which leaves the server the most work to do per request.
 func (s *scheduler) sinkNode() *nodeState {
 	if s.sink != nil && s.sink.sink.open != nil {
@@ -413,7 +397,7 @@ func (s *scheduler) sinkNode() *nodeState {
 	best := s.nodeFor(nodes[0])
 	for _, n := range nodes {
 		ns := s.nodeFor(n)
-		if ns.windowHasReqCap(s.nodeReqLimit()) {
+		if ns.windowHasReqCap() {
 			best = ns
 
 			break
@@ -640,12 +624,12 @@ func (s *scheduler) seal(b *buffer, trigger flushTrigger, ctx context.Context) {
 }
 
 // nodeHasRoom reports whether the node can take one more request of size bytes now:
-// NumWorkers leaves room for it (see hasWorker), it has fewer requests out than
-// nodeReqLimit, and its byte window has room for them. pump sends a buffer only
+// NumWorkers leaves room for it (see hasWorker), and its byte window has room for
+// it. pump sends a buffer only
 // when it holds, and sealFullest seals one early only when it holds, so that a
 // buffer sealed for memory goes out at once.
 func (s *scheduler) nodeHasRoom(ns *nodeState, bytes int64) bool {
-	return s.hasWorker(ns) && ns.inflight < s.nodeReqLimit() && ns.windowBytes.CanWrite(ns.flightBytes, bytes)
+	return s.hasWorker(ns) && ns.windowBytes.CanWrite(ns.flightBytes, bytes)
 }
 
 // hasWorker reports whether NumWorkers leaves room for one more request to ns.
@@ -793,7 +777,7 @@ func (s *scheduler) mayGo(b *buffer) bool {
 
 	if !s.nodeHasRoom(ns, b.bytes) {
 		ss.skipped = s.pass
-		if s.hasWorker(ns) && ns.inflight < s.nodeReqLimit() {
+		if s.hasWorker(ns) {
 			ns.windowHeld = s.pass
 		}
 

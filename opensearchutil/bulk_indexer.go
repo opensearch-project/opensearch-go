@@ -231,16 +231,21 @@ type BulkIndexer interface {
 // BulkIndexerConfig represents configuration of the bulk client.
 type BulkIndexerConfig struct {
 	// NumWorkers caps the number of bulk requests the bulk client may have outstanding
-	// at once, across all nodes, and to any one node. The default, 0, sets no cap
-	// across nodes and caps each node at GOMAXPROCS. While the cluster has more than
-	// one node, one node may have at most NumWorkers-1 of them, so that a node that
-	// stops answering leaves a request for the others, and when the cap is short of
-	// what is queued, the nodes are given requests in turn, the node with the fewest
-	// out first. Beyond that a shard has one request out at a time, and a 429 from a
-	// node shrinks the bytes the bulk client may have out to it; see Sizing. The write
-	// pool window the transport tracks for a node chooses where documents that belong
-	// to no shard go, and caps nothing. A cap of 1 sends one request at a time, and
-	// runs callbacks on one goroutine at a time.
+	// at once, across all nodes. The default, 0, sets no cap. While the cluster has
+	// more than one node, one node may have at most NumWorkers-1 of them, so that a
+	// node that stops answering leaves a request for the others, and when the cap is
+	// short of what is queued, the nodes are given requests in turn, the node with
+	// the fewest out first. A cap of 1 sends one request at a time, and runs
+	// callbacks on one goroutine at a time.
+	//
+	// Nothing else caps requests by count, and nothing ties them to the local CPUs: a
+	// request out waits on the network and the cluster, not on a CPU here. A shard
+	// has one request out at a time, its buffer is sized from how fast the shard is
+	// served, a 429 from a node shrinks the bytes the bulk client may have out to it
+	// (see Sizing), and MaxMemoryBytes bounds what is out to every node together.
+	// The write pool window the transport tracks for a node chooses where documents
+	// that belong to no shard go, and caps nothing. Set NumWorkers to protect
+	// something local, such as a limit on open files or a proxy in the path.
 	NumWorkers int
 
 	// FlushBytes is the largest buffer the bulk client keeps for a shard, and so the
