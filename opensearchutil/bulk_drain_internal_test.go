@@ -10,8 +10,11 @@ package opensearchutil
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,4 +86,51 @@ func TestBulkIndexerFlushThatEndedStillLetsBufferReportItsError(t *testing.T) {
 
 	require.Equal(t, int64(1), reported.Load(), "the failure reaches OnUnhandledError once, as it would without the Flush")
 	require.ErrorContains(t, <-onErrors, "boom")
+}
+
+// TestBulkIndexerAddRacingCloseIsSentOrRefused: an Add that runs while Close is
+// draining either has its document sent, or returns ErrBulkClientClosed. It is never
+// failed as canceled, since nobody canceled the bulk client.
+func TestBulkIndexerAddRacingCloseIsSentOrRefused(t *testing.T) {
+	t.Parallel()
+
+	for range 50 {
+		server := newFakeServer(newFakeCluster(nil, "n0"))
+		var canceled atomic.Int64
+		bi := newBulkClient(t, server, BulkIndexerConfig{
+			ShardRouter: NoShardRouter, FlushInterval: time.Hour,
+		})
+
+		const adders = 8
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		var refused atomic.Int64
+		for a := range adders {
+			wg.Go(func() {
+				<-start
+				for i := 0; ; i++ {
+					err := bi.Add(t.Context(), BulkIndexerItem{
+						Index: "idx", Action: actionIndex, DocumentID: fmt.Sprintf("d-%d-%d", a, i), Body: seqBody(i),
+						OnError: func(_ context.Context, _ BulkIndexerItem, err *BulkError) {
+							if errors.Is(err, ErrBulkClientCanceled) {
+								canceled.Add(1)
+							}
+						},
+					})
+					if errors.Is(err, ErrBulkClientClosed) {
+						refused.Add(1)
+
+						return
+					}
+				}
+			})
+		}
+		close(start)
+		time.Sleep(time.Millisecond)
+		require.NoError(t, bi.Close(t.Context()))
+		wg.Wait()
+
+		require.Zero(t, canceled.Load(), "an Add that races Close is not failed as canceled")
+		require.EqualValues(t, adders, refused.Load())
+	}
 }

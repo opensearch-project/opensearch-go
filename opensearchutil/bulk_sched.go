@@ -1062,8 +1062,17 @@ func (s *scheduler) relieve() {
 // not reported to OnUnhandledError: that is how Flush gives its caller the outcome. Without
 // it drain only waits, and each buffer reports its own error to OnUnhandledError as it would
 // had nobody waited.
+//
+// For flushClose it also closes the scheduler to Add, in the same step as it takes
+// the buffers to wait for, so that the drain waits for every document Add took.
 func (s *scheduler) drain(trigger flushTrigger, run, wait context.Context, collect bool) error {
 	s.Lock()
+	if trigger == flushClose {
+		// Close turns every later Add away under the same lock as the buffers
+		// below are taken, so that no Add opens a buffer this drain does not wait
+		// for, which failStranded would fail as canceled.
+		s.closed = true
+	}
 	s.sealAllOpen(trigger, run)
 
 	buffers := make([]*buffer, 0, len(s.live))
@@ -1176,7 +1185,8 @@ func (s *scheduler) stop() {
 	s.Unlock()
 }
 
-// close ends the scheduler once the bulk client has drained.
+// close ends the scheduler once the bulk client has drained. Close's drain has
+// already turned Add away; this covers a Close whose drain did not run.
 func (s *scheduler) close() {
 	s.Lock()
 	s.closed = true
