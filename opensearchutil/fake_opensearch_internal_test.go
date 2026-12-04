@@ -167,8 +167,9 @@ type fakePool struct {
 	slots chan struct{}
 
 	active, queued   atomic.Int64
-	largest          atomic.Int64 // the most threads at work at once
-	peakQueue        atomic.Int64 // the longest the queue has been
+	largest          atomic.Int64 // the most threads at work at once, as reported
+	peakActive       atomic.Int64 // the most threads at work at once since the last reset
+	peakQueue        atomic.Int64 // the longest the queue has been since the last reset
 	rejected         atomic.Int64 // cumulative
 	completed        atomic.Int64 // cumulative
 	waitNanos        atomic.Int64 // cumulative time tasks spent queued
@@ -234,6 +235,7 @@ func (p *fakePool) run(ctx context.Context, work time.Duration) bool {
 
 	n := p.active.Add(1)
 	raiseTo(&p.largest, n)
+	raiseTo(&p.peakActive, n)
 	raiseTo(&p.threadsAllocated, n)
 
 	start := time.Now()
@@ -342,7 +344,7 @@ type fakeOSNode struct {
 	// What the node saw, for a test to compare with what the client saw.
 	bulkRequests     atomic.Int64
 	outstanding      atomic.Int64 // bulk requests received and not yet answered
-	peakOutstanding  atomic.Int64
+	peakOutstanding  atomic.Int64 // since the last reset
 	outstandingSum   atomic.Int64 // outstanding as each request arrived, summed
 	indexedItems     atomic.Int64
 	poolRejects      atomic.Int64 // requests refused with a 429 by the write queue
@@ -351,6 +353,9 @@ type fakeOSNode struct {
 	itemRejectedReqs atomic.Int64 // requests with an item refused
 	statsPolls       atomic.Int64 // node statistics requests answered
 	infoPolls        atomic.Int64 // node info requests answered
+
+	// base is what the counters read at the last reset, which truth subtracts.
+	base fakeOSNodeTruth
 }
 
 // newFakeOpenSearch builds a cluster to cfg. Node i is named n<i> and listens, as
@@ -920,7 +925,8 @@ func (c *fakeOpenSearch) bulkResponse(received time.Time, results []fakeItemResu
 	return jsonOK(map[string]any{"took": time.Since(received).Milliseconds(), "errors": errs, "items": items})
 }
 
-// fakeOSNodeTruth is what a node of a fakeOpenSearch saw, read from its counters.
+// fakeOSNodeTruth is what a node of a fakeOpenSearch saw since the last reset,
+// read from its counters.
 type fakeOSNodeTruth struct {
 	Name string
 	// BulkRequests counts the bulk requests the node received; PeakOutstanding is
@@ -942,40 +948,88 @@ type fakeOSNodeTruth struct {
 	// StatsPolls and InfoPolls count the node statistics and node info requests
 	// the node answered.
 	StatsPolls, InfoPolls int64
+
+	// outstandingSum is the sum MeanOutstanding is taken from.
+	outstandingSum int64
 }
 
-// truth reads what each node saw.
+// read returns the node's counters as they stand, from its start; the peaks are
+// those since the last reset.
+func (n *fakeOSNode) read() fakeOSNodeTruth {
+	p := n.pools[poolNameWrite]
+
+	return fakeOSNodeTruth{
+		Name:            n.name,
+		BulkRequests:    n.bulkRequests.Load(),
+		PeakOutstanding: n.peakOutstanding.Load(),
+		PeakActive:      p.peakActive.Load(),
+		PeakQueue:       p.peakQueue.Load(),
+		Rejected:        p.rejected.Load(),
+		Completed:       p.completed.Load(),
+		Busy:            time.Duration(p.busyNanos.Load()),
+		Wait:            time.Duration(p.waitNanos.Load()),
+		IndexedBytes:    n.primary.Load(),
+		IndexedItems:    n.indexedItems.Load(),
+		PoolRejects:     n.poolRejects.Load(),
+		BreakerRejects:  n.breakerRejects.Load(),
+		ItemRejects:     n.itemRejects.Load(),
+		InFlightTrips:   n.inFlight.tripped.Load(),
+		ParentTrips:     n.parent.tripped.Load(),
+		StatsPolls:      n.statsPolls.Load(),
+		InfoPolls:       n.infoPolls.Load(),
+		outstandingSum:  n.outstandingSum.Load(),
+	}
+}
+
+// truth reads what each node saw since the last reset, or since the cluster was
+// built.
 func (c *fakeOpenSearch) truth() []fakeOSNodeTruth {
 	out := make([]fakeOSNodeTruth, len(c.nodes))
 	for i, n := range c.nodes {
-		p := n.pools[poolNameWrite]
+		cur, base := n.read(), n.base
 		t := fakeOSNodeTruth{
 			Name:            n.name,
-			BulkRequests:    n.bulkRequests.Load(),
-			PeakOutstanding: n.peakOutstanding.Load(),
-			PeakActive:      p.largest.Load(),
-			PeakQueue:       p.peakQueue.Load(),
-			Rejected:        p.rejected.Load(),
-			Completed:       p.completed.Load(),
-			Busy:            time.Duration(p.busyNanos.Load()),
-			Wait:            time.Duration(p.waitNanos.Load()),
-			IndexedBytes:    n.primary.Load(),
-			IndexedItems:    n.indexedItems.Load(),
-			PoolRejects:     n.poolRejects.Load(),
-			BreakerRejects:  n.breakerRejects.Load(),
-			ItemRejects:     n.itemRejects.Load(),
-			InFlightTrips:   n.inFlight.tripped.Load(),
-			ParentTrips:     n.parent.tripped.Load(),
-			StatsPolls:      n.statsPolls.Load(),
-			InfoPolls:       n.infoPolls.Load(),
+			BulkRequests:    cur.BulkRequests - base.BulkRequests,
+			PeakOutstanding: cur.PeakOutstanding,
+			PeakActive:      cur.PeakActive,
+			PeakQueue:       cur.PeakQueue,
+			Rejected:        cur.Rejected - base.Rejected,
+			Completed:       cur.Completed - base.Completed,
+			Busy:            cur.Busy - base.Busy,
+			Wait:            cur.Wait - base.Wait,
+			IndexedBytes:    cur.IndexedBytes - base.IndexedBytes,
+			IndexedItems:    cur.IndexedItems - base.IndexedItems,
+			PoolRejects:     cur.PoolRejects - base.PoolRejects,
+			BreakerRejects:  cur.BreakerRejects - base.BreakerRejects,
+			ItemRejects:     cur.ItemRejects - base.ItemRejects,
+			InFlightTrips:   cur.InFlightTrips - base.InFlightTrips,
+			ParentTrips:     cur.ParentTrips - base.ParentTrips,
+			StatsPolls:      cur.StatsPolls - base.StatsPolls,
+			InfoPolls:       cur.InfoPolls - base.InfoPolls,
+			outstandingSum:  cur.outstandingSum - base.outstandingSum,
 		}
 		if t.BulkRequests > 0 {
-			t.MeanOutstanding = float64(n.outstandingSum.Load()) / float64(t.BulkRequests)
+			t.MeanOutstanding = float64(t.outstandingSum) / float64(t.BulkRequests)
 		}
 		out[i] = t
 	}
 
 	return out
+}
+
+// reset starts what truth reports over from now, as a test does to measure a run
+// once it has settled. It changes nothing a node reports to the transport, whose
+// counters, like OpenSearch's, only grow: the transport reads the change between
+// polls, and a counter that fell would read as negative work. reset and truth must
+// be called from one goroutine at a time.
+func (c *fakeOpenSearch) reset() {
+	for _, n := range c.nodes {
+		p := n.pools[poolNameWrite]
+		p.peakActive.Store(p.active.Load())
+		p.peakQueue.Store(p.queued.Load())
+		n.peakOutstanding.Store(n.outstanding.Load())
+		n.base = n.read()
+	}
 }
 
 // raiseTo raises m to v when v is larger.

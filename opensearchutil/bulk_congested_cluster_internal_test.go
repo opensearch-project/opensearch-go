@@ -9,13 +9,18 @@
 package opensearchutil
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 // TestBulkIndexerAgainstACongestedCluster runs the bulk client over the real
@@ -223,4 +228,193 @@ func runCongested(t *testing.T, cluster *fakeOpenSearch, bi BulkIndexer, docs, d
 	}
 
 	return r
+}
+
+// TestBulkIndexerReachesASteadyState runs the bulk client against a fakeOpenSearch
+// for a few seconds with producers adding documents as fast as it takes them, then
+// measures it over consecutive intervals, resetting the fake's counters before
+// each. A client that has settled sends the cluster what its write threads serve,
+// so throughput holds at their rate and the queue refuses nothing. Each interval
+// logs the throughput, the 429s, the queue wait and the time from Add to
+// OnSuccess of the documents acknowledged in it. Like TestBulkIndexerAgainstACongestedCluster
+// it checks only that every document is indexed.
+func TestBulkIndexerReachesASteadyState(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a measurement, not a check")
+	}
+
+	const (
+		nodes, threads, queue = 3, 6, 50
+		docBytes              = 1024
+		warmup                = 3 * time.Second
+		interval              = time.Second
+		intervals             = 5
+	)
+
+	tests := []struct {
+		shards, numWorkers int
+	}{
+		{shards: 48, numWorkers: 0},
+		{shards: 192, numWorkers: 0},
+		{shards: 192, numWorkers: nodes * threads},
+	}
+
+	for _, tt := range tests {
+		name := fmt.Sprintf("shards=%d/NumWorkers=%d", tt.shards, tt.numWorkers)
+		t.Run(name, func(t *testing.T) {
+			cluster := newFakeOpenSearch(fakeOSConfig{
+				Nodes:      nodes,
+				Processors: threads,
+				Pools:      map[string]fakePoolConfig{poolNameWrite: {Type: fakePoolFixed, Size: threads, Queue: queue}},
+				Indices:    map[string]int{"idx": tt.shards},
+				Fixed:      time.Millisecond, PerByte: time.Second / (10 << 20), Jitter: time.Millisecond,
+			})
+			client := cluster.client(t, 50*time.Millisecond)
+
+			lat := &latencies{}
+			bi, err := NewBulkIndexer(BulkIndexerConfig{
+				Client:        client,
+				NumWorkers:    tt.numWorkers,
+				FlushBytes:    256 << 10,
+				FlushInterval: time.Second,
+				RetryPolicy: RetryPolicyFunc(func(attempt int, e *BulkError) (time.Duration, bool) {
+					return 5 * time.Millisecond, e.Kind == KindRejected && attempt < 100
+				}),
+			})
+			require.NoError(t, err)
+
+			added := steadyLoad(t, bi, lat, docBytes)
+
+			time.Sleep(warmup)
+			for i := range intervals {
+				cluster.reset()
+				lat.reset()
+				start := time.Now()
+				time.Sleep(interval)
+				elapsed := time.Since(start)
+
+				var indexed, rejects, wait, completed, busy int64
+				var peakQueue, peakOut int64
+				for _, n := range cluster.truth() {
+					indexed += n.IndexedBytes
+					rejects += n.PoolRejects + n.BreakerRejects + n.ItemRejects
+					wait += int64(n.Wait)
+					completed += n.Completed
+					busy += int64(n.Busy)
+					peakQueue = max(peakQueue, n.PeakQueue)
+					peakOut = max(peakOut, n.PeakOutstanding)
+				}
+				waitPerReq := time.Duration(0)
+				if completed > 0 {
+					waitPerReq = time.Duration(wait / completed)
+				}
+				p50, p99, acked := lat.percentiles()
+				t.Logf("%s interval %d: %.1f MiB/s, threads busy %.0f%%, 429s %d, queue peak %d, "+
+					"outstanding peak %d, queue wait %s/req, Add to OnSuccess p50 %s p99 %s (%d docs)",
+					name, i+1, float64(indexed)/elapsed.Seconds()/(1<<20),
+					100*float64(busy)/float64(elapsed)/float64(nodes*threads),
+					rejects, peakQueue, peakOut, waitPerReq.Round(time.Microsecond),
+					p50.Round(time.Millisecond), p99.Round(time.Millisecond), acked)
+			}
+
+			n := added()
+			require.NoError(t, bi.Close(t.Context()))
+			stats := bi.Stats()
+			require.EqualValues(t, n, stats.NumIndexed, "every document is indexed, 429s and all")
+			require.Zero(t, stats.NumFailed)
+			require.Empty(t, cluster.unknownRequests(), "the transport asked for nothing the fake does not serve")
+		})
+	}
+}
+
+// steadyLoad starts producers that add documents of docBytes each to bi until the
+// test ends or the returned function is called, which stops them and returns how
+// many were added. Each document's OnSuccess records in lat how long it took from
+// Add.
+func steadyLoad(t *testing.T, bi BulkIndexer, lat *latencies, docBytes int) func() int64 {
+	t.Helper()
+
+	body := `{"f":"` + strings.Repeat("x", docBytes) + `"}`
+	onSuccess := func(_ context.Context, item BulkIndexerItem, _ opensearchapi.BulkRespItem) {
+		lat.record(item.Metadata.(time.Time))
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var seq atomic.Int64
+	var wg sync.WaitGroup
+	const producers = 64
+	for range producers {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := seq.Add(1)
+				err := bi.Add(ctx, BulkIndexerItem{
+					Index: "idx", Action: actionIndex, DocumentID: fmt.Sprint("d", i),
+					Body: strings.NewReader(body), Metadata: time.Now(), OnSuccess: onSuccess,
+				})
+				if err != nil {
+					seq.Add(-1)
+					if ctx.Err() == nil {
+						t.Errorf("Add %d: %v", i, err)
+					}
+
+					return
+				}
+			}
+		})
+	}
+
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			wg.Wait()
+		})
+	}
+	t.Cleanup(stop)
+
+	return func() int64 {
+		stop()
+
+		return seq.Load()
+	}
+}
+
+// latencies collects how long documents took from Add to OnSuccess, for those
+// acknowledged since the last reset.
+type latencies struct {
+	mu    sync.Mutex
+	since time.Time
+	d     []time.Duration
+}
+
+func (l *latencies) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.since, l.d = time.Now(), l.d[:0]
+}
+
+func (l *latencies) record(added time.Time) {
+	d := time.Since(added)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if !l.since.IsZero() {
+		l.d = append(l.d, d)
+	}
+}
+
+// percentiles returns the median and 99th percentile of what was recorded, and how
+// many were.
+func (l *latencies) percentiles() (time.Duration, time.Duration, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if len(l.d) == 0 {
+		return 0, 0, 0
+	}
+	s := slices.Clone(l.d)
+	slices.Sort(s)
+
+	return s[len(s)/2], s[len(s)*99/100], len(s)
 }
