@@ -321,12 +321,18 @@ type ShardFailureError struct {
 	Operation    string // one of OperationIndex, OperationCreate, OperationUpdate, OperationDelete
 	FailedShards int
 	TotalShards  int
+	// Failures are the replica failures the server reported in the response's
+	// _shards, each with the shard, the node and the reason.
+	Failures []ShardSearchFailure
 }
 
 var _ PartialFailureError = (*ShardFailureError)(nil)
 
+// Error returns the count of failed shards and, when the server described one,
+// the first failure: where it happened and why.
 func (e *ShardFailureError) Error() string {
-	return fmt.Sprintf("%s had shard failures: %d/%d shards failed", e.Operation, e.FailedShards, e.TotalShards)
+	msg := fmt.Sprintf("%s had shard failures: %d/%d shards failed", e.Operation, e.FailedShards, e.TotalShards)
+	return msg + firstShardFailure(e.Failures)
 }
 
 // IsPartial implements [PartialFailureError].

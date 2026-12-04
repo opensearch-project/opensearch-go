@@ -555,6 +555,15 @@ func TestPartialErrorsNameFirstFailure(t *testing.T) {
 				"{type: query_shard_exception, reason: failed to create query}",
 		},
 		{
+			name: "write: the first replica failure",
+			err: &opensearchapi.ShardFailureError{
+				Operation: opensearchapi.OperationIndex, FailedShards: 1, TotalShards: 2,
+				Failures: []opensearchapi.ShardSearchFailure{{Index: &index, Shard: 1, Node: &node, Reason: shardCause}},
+			},
+			want: "index had shard failures: 1/2 shards failed; first failure: index logs, shard 1, node node-2: " +
+				"{type: query_shard_exception, reason: failed to create query}",
+		},
+		{
 			name: "multi-search: the first sub-query with an error",
 			err: &opensearchapi.MultiSearchItemError{
 				Items: []opensearchapi.MultiSearchItemFailure{
