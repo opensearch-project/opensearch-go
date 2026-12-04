@@ -781,6 +781,24 @@ func (ns *nodeState) nodeReqLimit() int {
 // most 1/minServerShare times what it is with nothing on the wire.
 const minServerShare = 1.0 / 16
 
+// feedHold tells the node's hold window how the request of buffer b ended, and
+// counts a reduction by its cause: a 429, or for a request the node accepted, a
+// sojourn in the bulk client longer than a request to the node takes. A request
+// that failed for another reason, or indexed nothing, says neither. It must be
+// called with the scheduler's lock held, before the buffer's bytes are released.
+func (ns *nodeState) feedHold(b *buffer, result flushResult) {
+	switch {
+	case result.rejected:
+		if ns.hold.rejected(ns.held.Load()) {
+			ns.stats.holdReductions[HoldReductionRejected].Add(1)
+		}
+	case result.hasValidLatency():
+		if ns.hold.ack(b.bytes, result.latency, b.queued, ns.held.Load()) {
+			ns.stats.holdReductions[HoldReductionSojourn].Add(1)
+		}
+	}
+}
+
 // learnServerShare folds the share of the flush's time that it spent at the node
 // into serverShare. A flush with no took to read leaves it as it was.
 func (ns *nodeState) learnServerShare(f flushResult) {
@@ -1009,6 +1027,12 @@ func (s *scheduler) dispatch(b *buffer) {
 	ss.inflight++
 	b.dispatched = true
 	b.queued = s.bi.now().Sub(b.sealedAt)
+	sojourn := uint64(max(b.queued, 0))
+	ns.stats.requests.Add(1)
+	ns.stats.sojournNanos.Add(sojourn)
+	storeMax(&ns.stats.maxSojournNanos, sojourn)
+	s.bi.stats.sojournNanos.Add(sojourn)
+	storeMax(&s.bi.stats.maxSojournNanos, sojourn)
 	b.dest = ns.node
 	s.bi.flushingBytes.Add(b.held)
 	s.bi.stats.inFlightRequests.Add(1)
@@ -1052,14 +1076,11 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 	ns.nodeWriteSaturated = result.nodeWriteSaturated
 	if result.rejected {
 		ns.windowBytes.Shrink(ns.flightBytes, b.reductionsAtSend)
-		ns.hold.rejected(ns.held.Load())
 		ns.stats.rejections.Add(1)
 	} else {
 		ns.windowBytes.Grow(b.bytes)
-		if result.hasValidLatency() {
-			ns.hold.ack(b.bytes, result.latency, b.queued, ns.held.Load())
-		}
 	}
+	ns.feedHold(b, result)
 	ns.flightBytes -= b.bytes
 	ns.learnServerShare(result)
 

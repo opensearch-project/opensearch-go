@@ -46,7 +46,7 @@ const (
 func (l ErrorLayer) String() string {
 	switch l {
 	case LayerUnknown:
-		return "unknown"
+		return unknownName
 	case LayerItem:
 		return "item"
 	case LayerRequest:
@@ -101,7 +101,7 @@ const (
 func (k ErrorKind) String() string {
 	switch k {
 	case KindUnknown:
-		return "unknown"
+		return unknownName
 	case KindRejected:
 		return "rejected"
 	case KindUnavailable:

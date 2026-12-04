@@ -469,6 +469,20 @@ type BulkIndexerStats struct {
 	// healthy says MaxMemoryBytes is too small for the workload; one that grows while
 	// requests stall says the limit is doing its job.
 	BlockedAddDuration time.Duration
+	// NumNodeBlockedAdds counts the Add calls that waited for their node's hold window
+	// to admit them, a part of NumBlockedAdds, and NodeBlockedAddDuration the time
+	// they waited, a part of BlockedAddDuration (COUNTER, calls and time.Duration).
+	// The rest waited for MaxMemoryBytes. Waits that are mostly for a node say the
+	// bulk client is taking documents for it as fast as it drains them, as it should
+	// once it has caught up; see BulkTargetStats.HoldWindow.
+	NumNodeBlockedAdds     uint64
+	NodeBlockedAddDuration time.Duration
+	// SojournNanos is the total time sealed buffers waited in the bulk client, from
+	// being sealed to being sent, and MaxSojournNanos the longest (COUNTER and
+	// nanoseconds, never decreasing). Divided by NumRequests it is near the mean
+	// time a full buffer queues here before it is sent, the client's share of an
+	// item's latency that the cluster does not see.
+	SojournNanos, MaxSojournNanos uint64
 
 	// NumRetries counts the items sent again after an error, indexed by the
 	// ErrorKind of the error that caused it (COUNTER, items). An item retried twice
@@ -898,6 +912,12 @@ type bulkIndexerStats struct {
 	requestBytes                                  atomic.Uint64
 	numPressureFlushes                            atomic.Uint64
 	numCloseFlushes                               atomic.Uint64
+	// sojournNanos and maxSojournNanos total and bound the time sealed buffers
+	// waited in the bulk client before they were sent.
+	sojournNanos, maxSojournNanos atomic.Uint64
+	// nodeBlockedAdds and nodeBlockedNanos count the Adds that waited for a node's
+	// hold window, and how long; they are also in the budget's blocked counts.
+	nodeBlockedAdds, nodeBlockedNanos atomic.Uint64
 	// inFlightRequests, queuedBuffers and blockedShards are gauges the scheduler
 	// keeps under its lock.
 	inFlightRequests, queuedBuffers, blockedShards atomic.Int64
@@ -1280,7 +1300,7 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 			room := bi.sched.waitRoom(ns)
 			bi.sched.Unlock()
 			bi.budget.release(budgetKey, held)
-			if err := bi.waitNodeRoom(ctx, room); err != nil {
+			if err := bi.waitNodeRoom(ctx, ns, room); err != nil {
 				if bi.canceled() && errors.Is(err, errBudgetStopped) {
 					return bi.refuse(ctx, item, ErrBulkClientCanceled)
 				}
@@ -1825,6 +1845,11 @@ func (bi *bulkClient) loadStats(dst *BulkIndexerStats) {
 		NumBlockedAdds:     blocked,
 		BlockedAddDuration: blockedFor,
 
+		NumNodeBlockedAdds:     bi.stats.nodeBlockedAdds.Load(),
+		NodeBlockedAddDuration: time.Duration(bi.stats.nodeBlockedNanos.Load()), //nolint:gosec // a duration fits int64
+		SojournNanos:           bi.stats.sojournNanos.Load(),
+		MaxSojournNanos:        bi.stats.maxSojournNanos.Load(),
+
 		MaxMemoryBytes: uint64(max(bi.config.MaxMemoryBytes, 0)),
 		NumRejections:  bi.stats.numRejections.Load(),
 		NumTargets:     bi.stats.numNodes.Load(),
@@ -2058,13 +2083,17 @@ func (w *worker) sendBuffer(b *buffer) {
 // on holds less. The wait counts as one of Add's waits for memory, in the
 // statistics and for OnAddBlocked. It fails with ctx's error when ctx ends first,
 // and with errBudgetStopped when the bulk client is stopped or canceled first.
-func (bi *bulkClient) waitNodeRoom(ctx context.Context, room <-chan struct{}) error {
+func (bi *bulkClient) waitNodeRoom(ctx context.Context, ns *nodeState, room <-chan struct{}) error {
 	b := bi.budget
 	b.blocked.Add(1)
+	bi.stats.nodeBlockedAdds.Add(1)
+	ns.stats.blockedAdds.Add(1)
 	start := b.now()
 	defer func() {
 		waited := b.now().Sub(start)
 		b.blockedTime.Add(int64(waited))
+		bi.stats.nodeBlockedNanos.Add(uint64(max(waited, 0)))
+		ns.stats.blockedNanos.Add(uint64(max(waited, 0)))
 		if b.onUnblock != nil {
 			b.onUnblock(ctx, waited)
 		}

@@ -11,6 +11,7 @@ package opensearchutil
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -434,4 +435,72 @@ func (l *latencies) percentiles() (time.Duration, time.Duration, int) {
 	slices.Sort(s)
 
 	return s[len(s)/2], s[len(s)*99/100], len(s)
+}
+
+// TestBulkIndexerReportsItsQueuesAndWindows: what the bulk client's controllers do
+// is visible from outside it. Run against a fakeOpenSearch whose nodes drain far
+// slower than the client adds, a node's hold window comes down from MaxMemoryBytes for buffers that queued
+// longer than a request takes, Add waits for the node, buffers report the time they
+// queued, and each node reports its write threads, the share of a request's time
+// spent at it, and the request limit both give.
+func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs for seconds")
+	}
+
+	// Nodes slow enough, at 2 MiB/s a thread, that the client outpaces them however
+	// slowly it runs, under the race detector too.
+	const nodes, threads = 3, 2
+	cluster := newFakeOpenSearch(fakeOSConfig{
+		Nodes:      nodes,
+		Processors: threads,
+		Pools:      map[string]fakePoolConfig{poolNameWrite: {Type: fakePoolFixed, Size: threads, Queue: 50}},
+		Indices:    map[string]int{"idx": 48},
+		Fixed:      time.Millisecond, PerByte: time.Second / (2 << 20), Jitter: time.Millisecond,
+	})
+	client := cluster.client(t, 50*time.Millisecond)
+
+	bi, err := NewBulkIndexer(BulkIndexerConfig{Client: client, FlushBytes: 256 << 10, FlushInterval: time.Second})
+	require.NoError(t, err)
+	added := steadyLoad(t, bi, &latencies{}, 1024)
+	time.Sleep(2 * time.Second)
+
+	stats := bi.Stats()
+	targets := bi.GetTargetStats(nil)
+	n := added()
+	require.NoError(t, bi.Close(t.Context()))
+	require.EqualValues(t, n, bi.Stats().NumIndexed)
+
+	require.NotZero(t, stats.SojournNanos, "buffers report the time they queued")
+	require.GreaterOrEqual(t, stats.SojournNanos, stats.MaxSojournNanos)
+	require.NotZero(t, stats.NumNodeBlockedAdds, "Add waited for a node, not only for MaxMemoryBytes")
+	require.LessOrEqual(t, stats.NumNodeBlockedAdds, stats.NumBlockedAdds)
+	require.LessOrEqual(t, stats.NodeBlockedAddDuration, stats.BlockedAddDuration)
+
+	require.Len(t, targets, nodes)
+	var nodeBlocked uint64
+	for _, ts := range targets {
+		require.NotEmpty(t, ts.Name)
+		require.Less(t, ts.HoldWindow, stats.MaxMemoryBytes, "%s: the hold window came down from MaxMemoryBytes", ts.Name)
+		require.NotZero(t, ts.HoldReductions[HoldReductionSojourn], "%s: for buffers that queued", ts.Name)
+		require.EqualValues(t, threads, ts.WriteThreads, ts.Name)
+		require.InDelta(t, 1, ts.ServerShare, 0.5, "%s: no time on the wire", ts.Name)
+		require.GreaterOrEqual(t, ts.RequestLimit, uint64(2*threads), ts.Name)
+		require.NotZero(t, ts.WindowBytes, ts.Name)
+		require.NotZero(t, ts.SojournNanos, ts.Name)
+		require.NotZero(t, ts.NumRequests, ts.Name)
+		nodeBlocked += ts.NumBlockedAdds
+		t.Logf("%s: held %d KiB of %d KiB, reductions %v, request limit %d (threads %d, share %.2f), window %d KiB, "+
+			"blocked adds %d for %s, sojourn mean %s max %s",
+			ts.Name, ts.HeldBytes>>10, ts.HoldWindow>>10, ts.HoldReductions, ts.RequestLimit, ts.WriteThreads,
+			ts.ServerShare, ts.WindowBytes>>10, ts.NumBlockedAdds, ts.BlockedAddDuration.Round(time.Millisecond),
+			nanos(ts.SojournNanos/max(ts.NumRequests, 1)).Round(time.Microsecond),
+			nanos(ts.MaxSojournNanos).Round(time.Microsecond))
+	}
+	require.Equal(t, stats.NumNodeBlockedAdds, nodeBlocked, "the nodes' waits add up to the job's")
+}
+
+// nanos is n nanoseconds as a time.Duration, saturating at the longest one.
+func nanos(n uint64) time.Duration {
+	return time.Duration(min(n, math.MaxInt64))
 }
