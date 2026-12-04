@@ -378,18 +378,16 @@ func (s *scheduler) shardFor(key shardKey) *shardState {
 }
 
 // nodeReqLimit is the most requests the bulk client keeps in flight to one node:
-// MaxRequestsPerNode when the caller set it, and otherwise GOMAXPROCS. A smaller
-// number would cap a cluster of many nodes at what one slow request at a time can
-// carry. It is not NumWorkers, which caps every node together: a cap on one node as
-// large as that on all of them lets one node take every request.
+// NumWorkers when the caller set it, and otherwise GOMAXPROCS. A smaller number
+// would cap a cluster of many nodes at what one slow request at a time can carry.
 //
 // GOMAXPROCS and not runtime.NumCPU, because GOMAXPROCS follows a container's CPU
 // limit and NumCPU does not: a pod held to two CPUs on a large host would keep
 // dozens of requests out. It is read each time, so a bulk client follows a limit
 // that changes.
 func (s *scheduler) nodeReqLimit() int {
-	if s.bi.config.MaxRequestsPerNode > 0 {
-		return s.bi.config.MaxRequestsPerNode
+	if s.bi.config.NumWorkers > 0 {
+		return s.bi.config.NumWorkers
 	}
 
 	return runtime.GOMAXPROCS(0)
