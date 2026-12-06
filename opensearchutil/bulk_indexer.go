@@ -1298,7 +1298,8 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 				continue
 			}
 		}
-		if ss, ns := bi.sched.target(key, node); !bi.sched.nodeAdmits(ss, ns, held) {
+		ss, ns := bi.sched.target(key, node)
+		if !bi.sched.nodeAdmits(ss, ns, held) {
 			// The node holds what its hold window allows. The item gives back the
 			// job's memory, so that it holds none of it for a node that is not
 			// draining, and waits for the node to hold less.
@@ -1315,7 +1316,7 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 
 			continue
 		}
-		bi.sched.add(item, size, held, key, node, bi.orderKeyFor(item))
+		bi.sched.add(item, size, held, ss, ns, bi.orderKeyFor(item))
 		bi.sched.Unlock()
 
 		bi.stats.numAdded.Add(1)

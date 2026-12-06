@@ -431,15 +431,13 @@ func (s *scheduler) sinkNode() *nodeState {
 	return best
 }
 
-// add places an item. key is nil for an item that belongs to no shard. order
+// add places an item in shard ss on node ns, as target returned them. order
 // names the documents written in the order they were added; see orderKey.
 // reserved is what the item holds of the job's memory, and size the estimated
 // size of its part of the request body.
 //
-// It must be called with the lock held.
-func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, key *shardKey, node Node, order orderKey) {
-	ss, ns := s.target(key, node)
-
+// It must be called with the lock held, and with the lock held since target.
+func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, ss *shardState, ns *nodeState, order orderKey) {
 	s.bi.stats.itemBytes.Add(uint64(max(item.bodyBytes, 0)))
 	storeMax(&s.bi.stats.maxItemBytes, uint64(max(item.bodyBytes, 0)))
 
