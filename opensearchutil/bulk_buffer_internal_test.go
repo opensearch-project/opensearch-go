@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -604,6 +605,21 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 	case <-time.After(20 * time.Second):
 		t.Fatal("timed out waiting for the budget to react")
 		panic("unreachable")
+	}
+}
+
+// requireNothingOn fails when ch holds a value once every goroutine of the
+// synctest bubble the test runs in is blocked: when what the test expects not to
+// happen has happened, or would, with nothing left to wait for. It must be called
+// in a bubble.
+func requireNothingOn[T any](t *testing.T, ch <-chan T, msgAndArgs ...any) {
+	t.Helper()
+
+	synctest.Wait()
+	select {
+	case v := <-ch:
+		require.FailNow(t, fmt.Sprintf("received %v", v), msgAndArgs...)
+	default:
 	}
 }
 

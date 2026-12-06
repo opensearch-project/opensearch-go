@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -188,73 +189,71 @@ func TestBulkIndexerWithoutAShardMapIsNotHeldToTheCPUs(t *testing.T) {
 func TestBulkIndexerRepeatedIDWaitsAlone(t *testing.T) {
 	t.Parallel()
 
-	const perBatch = 4
+	synctest.Test(t, func(t *testing.T) {
+		const perBatch = 4
 
-	// Each batch of the stream starts with the last id of the batch before it.
-	stream := []string{
-		"d-0", "d-1", "d-2", "d-3",
-		"d-3", "e-1", "e-2", "e-3",
-		"e-3", "f-1", "f-2", "f-3",
-		"f-3", "g-1", "g-2", "g-3",
-	}
+		// Each batch of the stream starts with the last id of the batch before it.
+		stream := []string{
+			"d-0", "d-1", "d-2", "d-3",
+			"d-3", "e-1", "e-2", "e-3",
+			"e-3", "f-1", "f-2", "f-3",
+			"f-3", "g-1", "g-2", "g-3",
+		}
 
-	server := stalledServer()
-	cfg := fixedBatches(docBytes("idx", "d-0", 100), perBatch)
-	cfg.ShardRouter = NoShardRouter
-	cfg.NumWorkers = 8
-	bi := newBulkClient(t, server, cfg)
+		server := stalledServer()
+		cfg := fixedBatches(docBytes("idx", "d-0", 100), perBatch)
+		cfg.ShardRouter = NoShardRouter
+		cfg.NumWorkers = 8
+		bi := newBulkClient(t, server, cfg)
 
-	for i, id := range stream {
-		addDoc(t, bi, "idx", id, 100+i)
-	}
+		for i, id := range stream {
+			addDoc(t, bi, "idx", id, 100+i)
+		}
 
-	// The first three batches go out together: a repeat of an id in the same
-	// batch joins it, and only the repeat of an id in an earlier batch waits.
-	for range 3 {
+		// The first three batches go out together: a repeat of an id in the same
+		// batch joins it, and only the repeat of an id in an earlier batch waits.
+		for range 3 {
+			receive(t, server.entered)
+		}
+		requireNothingOn(t, server.entered, "the last batch is not full and must stay open")
+		require.Zero(t, sealedWaiting(bi), "no buffer waits behind an earlier request")
+
+		// Once the first batch is answered the repeat of its last id joins the open
+		// buffer, which that makes full.
+		close(server.gate)
 		receive(t, server.entered)
-	}
-	select {
-	case <-server.entered:
-		require.FailNow(t, "the last batch is not full and must stay open")
-	case <-time.After(50 * time.Millisecond):
-	}
-	require.Zero(t, sealedWaiting(bi), "no buffer waits behind an earlier request")
+		require.NoError(t, bi.Close(t.Context()))
 
-	// Once the first batch is answered the repeat of its last id joins the open
-	// buffer, which that makes full.
-	close(server.gate)
-	receive(t, server.entered)
-	require.NoError(t, bi.Close(t.Context()))
-
-	reqs := server.requests()
-	require.Len(t, reqs, 4)
-	for _, r := range reqs {
-		require.Len(t, r.actions, perBatch, "every request is full")
-	}
-
-	ids := func(r sentRequest) []string {
-		out := make([]string, 0, len(r.actions))
-		for _, a := range r.actions {
-			out = append(out, a.meta.DocumentID)
+		reqs := server.requests()
+		require.Len(t, reqs, 4)
+		for _, r := range reqs {
+			require.Len(t, r.actions, perBatch, "every request is full")
 		}
 
-		return out
-	}
-	require.ElementsMatch(t, []string{"d-3", "g-1", "g-2", "g-3"}, ids(reqs[3]),
-		"the held repeat goes out with the documents added after it")
+		ids := func(r sentRequest) []string {
+			out := make([]string, 0, len(r.actions))
+			for _, a := range r.actions {
+				out = append(out, a.meta.DocumentID)
+			}
 
-	bySeq := map[string][]int{}
-	for _, r := range reqs {
-		for _, a := range r.actions {
-			bySeq[a.meta.DocumentID] = append(bySeq[a.meta.DocumentID], a.seq)
+			return out
 		}
-	}
-	for i, id := range stream {
-		require.Contains(t, bySeq[id], 100+i, "none lost")
-	}
-	for id, seqs := range bySeq {
-		require.IsIncreasing(t, seqs, "the documents of %s reach the server in the order added", id)
-	}
+		require.ElementsMatch(t, []string{"d-3", "g-1", "g-2", "g-3"}, ids(reqs[3]),
+			"the held repeat goes out with the documents added after it")
+
+		bySeq := map[string][]int{}
+		for _, r := range reqs {
+			for _, a := range r.actions {
+				bySeq[a.meta.DocumentID] = append(bySeq[a.meta.DocumentID], a.seq)
+			}
+		}
+		for i, id := range stream {
+			require.Contains(t, bySeq[id], 100+i, "none lost")
+		}
+		for id, seqs := range bySeq {
+			require.IsIncreasing(t, seqs, "the documents of %s reach the server in the order added", id)
+		}
+	})
 }
 
 // TestBulkIndexerFlushSendsAHeldIDAfterItsEarlierWrite: a Flush while a document
@@ -263,45 +262,43 @@ func TestBulkIndexerRepeatedIDWaitsAlone(t *testing.T) {
 func TestBulkIndexerFlushSendsAHeldIDAfterItsEarlierWrite(t *testing.T) {
 	t.Parallel()
 
-	server := stalledServer()
-	cfg := fixedBatches(docBytes("idx", "a", 1), 4)
-	cfg.ShardRouter = NoShardRouter
-	cfg.NumWorkers = 4
-	bi := newBulkClient(t, server, cfg)
-	indexer := bi.(*bulkClient)
+	synctest.Test(t, func(t *testing.T) {
+		server := stalledServer()
+		cfg := fixedBatches(docBytes("idx", "a", 1), 4)
+		cfg.ShardRouter = NoShardRouter
+		cfg.NumWorkers = 4
+		bi := newBulkClient(t, server, cfg)
+		indexer := bi.(*bulkClient)
 
-	addDoc(t, bi, "idx", "a", 1)
-	indexer.sched.Lock()
-	first := indexer.sched.sink.sink.open
-	indexer.sched.seal(first, flushRequested, t.Context())
-	indexer.sched.Unlock()
-	receive(t, server.entered)
+		addDoc(t, bi, "idx", "a", 1)
+		indexer.sched.Lock()
+		first := indexer.sched.sink.sink.open
+		indexer.sched.seal(first, flushRequested, t.Context())
+		indexer.sched.Unlock()
+		receive(t, server.entered)
 
-	addDoc(t, bi, "idx", "a", 2) // Waits for the first request.
-	addDoc(t, bi, "idx", "b", 3) // Does not.
+		addDoc(t, bi, "idx", "a", 2) // Waits for the first request.
+		addDoc(t, bi, "idx", "b", 3) // Does not.
 
-	flushed := make(chan error, 1)
-	go func() { flushed <- bi.Flush(t.Context()) }()
-	receive(t, server.entered) // "b", sent by the flush beside the first request.
+		flushed := make(chan error, 1)
+		go func() { flushed <- bi.Flush(t.Context()) }()
+		receive(t, server.entered) // "b", sent by the flush beside the first request.
 
-	select {
-	case err := <-flushed:
-		require.FailNow(t, "Flush must wait for the held document", "returned %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
+		requireNothingOn(t, flushed, "Flush must wait for the held document")
 
-	close(server.gate)
-	require.NoError(t, <-flushed)
-	require.NoError(t, bi.Close(t.Context()))
+		close(server.gate)
+		require.NoError(t, <-flushed)
+		require.NoError(t, bi.Close(t.Context()))
 
-	var seqs []int
-	for _, r := range server.requests() {
-		for _, a := range r.actions {
-			if a.meta.DocumentID == "a" {
-				seqs = append(seqs, a.seq)
+		var seqs []int
+		for _, r := range server.requests() {
+			for _, a := range r.actions {
+				if a.meta.DocumentID == "a" {
+					seqs = append(seqs, a.seq)
+				}
 			}
 		}
-	}
-	require.Equal(t, []int{1, 2}, seqs, "the writes of one id reach the server in the order added")
-	require.Len(t, server.requests(), 3)
+		require.Equal(t, []int{1, 2}, seqs, "the writes of one id reach the server in the order added")
+		require.Len(t, server.requests(), 3)
+	})
 }
