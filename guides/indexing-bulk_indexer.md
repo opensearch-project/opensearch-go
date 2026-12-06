@@ -348,7 +348,7 @@ The window starts at `MaxMemoryBytes`, where it holds nothing back that `MaxMemo
 - a 429 from the node, the analogue of a lost segment;
 - a sealed buffer whose sojourn in the bulk client, from being sealed to being sent, was longer than the smoothed time a request to the node takes, which says the queue here has grown past what keeps the requests out busy. It is the time a buffer spent queued that is read, as CoDel reads a packet's sojourn time, not the request's latency, so a node that is slow or far away keeps its window.
 
-As TCP's NewReno does, the window is not halved again until the node has accepted what was held when it was last halved, which that reduction already answered. Otherwise it grows by one full buffer for each window's worth of bytes the node accepts. With `TargetFixed` it stays at `MaxMemoryBytes`. `GetTargetStats` reports each node's `HoldWindow` beside its `HeldBytes`.
+As TCP's NewReno does, the window is not halved again until the node has accepted the requests that were out to it when it was last halved, about one round trip: they were sent before the reduction, so their answers say nothing about it. The queue behind them does not count, so a deep queue comes down in a few round trips rather than one halving each time it drains. Otherwise it grows by one full buffer for each window's worth of bytes the node accepts. With `TargetFixed` it stays at `MaxMemoryBytes`. `GetTargetStats` reports each node's `HoldWindow` beside its `HeldBytes`.
 
 #### The node-window controller
 

@@ -32,8 +32,11 @@ import "time"
 // MaxMemoryBytes would not, so that no node is held back before it has shown what
 // it drains. Either signal sets cwnd to half of what is held, and never below
 // minCwnd, two full buffers: one out and one filling. As NewReno does (RFC 6582),
-// it does not reduce the window again until the node has accepted the bytes held
-// when it last did, which that reduction already answered. Otherwise it is in
+// it does not reduce the window again until the node has accepted the bytes that
+// were out to it when it last did, about one round trip: those requests were sent
+// before the reduction, and their answers say nothing about it. Only the bytes
+// out count, not the queue behind them, so a deep queue does not keep the window
+// from coming down while it drains. Otherwise it is in
 // congestion avoidance, with appropriate byte counting (RFC 3465): cwnd grows by
 // mss, one full buffer, for each cwnd of bytes the node accepts.
 //
@@ -82,9 +85,9 @@ func (w *holdWindow) admits(held, n int64) bool {
 }
 
 // ack records that the node accepted a request of n bytes that took rtt, after it
-// waited sojourn in the bulk client, while held bytes were held for the node. It
-// reports whether the window was reduced.
-func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held int64) bool {
+// waited sojourn in the bulk client, while held bytes were held for the node and
+// flight of them were out to it. It reports whether the window was reduced.
+func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held, flight int64) bool {
 	if rtt > 0 {
 		if w.srtt == 0 {
 			w.srtt = rtt
@@ -98,7 +101,7 @@ func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held int64) bool {
 	if w.fixed() {
 		return false
 	}
-	if w.srtt > 0 && sojourn > w.srtt && w.reduce(held) {
+	if w.srtt > 0 && sojourn > w.srtt && w.reduce(held, flight) {
 		return true
 	}
 
@@ -112,22 +115,23 @@ func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held int64) bool {
 }
 
 // rejected records that the node answered a request with a 429 while held bytes
-// were held for it, and reports whether the window was reduced.
-func (w *holdWindow) rejected(held int64) bool {
-	return w.reduce(held)
+// were held for it and flight of them were out to it, and reports whether the
+// window was reduced.
+func (w *holdWindow) rejected(held, flight int64) bool {
+	return w.reduce(held, flight)
 }
 
 // reduce sets the window to half of what is held, and no lower than minCwnd,
-// unless the node has not yet accepted what was held when it was last reduced. A
-// fixed window never changes.
-func (w *holdWindow) reduce(held int64) bool {
+// unless the node has not yet accepted what was out to it when it was last
+// reduced. A fixed window never changes.
+func (w *holdWindow) reduce(held, flight int64) bool {
 	if w.fixed() || w.acked < w.recover {
 		return false
 	}
 
 	w.cwnd = max(w.minCwnd, min(held, w.cwnd)/2)
 	w.bytesAcked = 0
-	w.recover = w.acked + held
+	w.recover = w.acked + flight
 
 	return true
 }

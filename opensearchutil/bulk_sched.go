@@ -792,11 +792,11 @@ const minServerShare = 1.0 / 16
 func (ns *nodeState) feedHold(b *buffer, result flushResult) {
 	switch {
 	case result.rejected:
-		if ns.hold.rejected(ns.held.Load()) {
+		if ns.hold.rejected(ns.held.Load(), ns.flightBytes) {
 			ns.stats.holdReductions[HoldReductionRejected].Add(1)
 		}
 	case result.hasValidLatency():
-		if ns.hold.ack(b.bytes, result.latency, b.queued, ns.held.Load()) {
+		if ns.hold.ack(b.bytes, result.latency, b.queued, ns.held.Load(), ns.flightBytes) {
 			ns.stats.holdReductions[HoldReductionSojourn].Add(1)
 		}
 	}
