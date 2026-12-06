@@ -35,16 +35,16 @@ A bulk client created for each job throws away what it learned about the nodes, 
 
 ## Concepts
 
-| Term             | Meaning                                                                                                                                                                                                                                                                                                                                             |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Item**         | One action (`index`, `create`, `update`, `delete`) on one document, with its callbacks and optional `Metadata`. Exactly one of its callbacks runs, once: `OnSuccess` or `OnError`.                                                                                                                                                                  |
-| **Job**          | Not a type: the items added between two calls to `Flush`. `Flush` marks where a job ends.                                                                                                                                                                                                                                                           |
-| **Shard buffer** | The items bound for one shard, collected until the buffer is sent as one bulk request.                                                                                                                                                                                                                                                              |
-| **Governor**     | A limit that holds work back. The bulk client has five, listed below. Each one that adapts is driven by a single signal.                                                                                                                                                                                                                            |
-| **Signal**       | Something the bulk client observes about the cluster: a 429, how long a request took, the state of a node's write pool. A signal can drive a governor or inform a choice, such as which node to use, but on its own it holds nothing back.                                                                                                          |
-| **Node window**  | The governor on how many bytes may be in flight to a node at once. A 429 halves it, and it grows back slowly while the node accepts writes.                                                                                                                                                                                                         |
-| **Controllers**  | The logic behind the two governors that adapt. The _shard-buffer controller_ sizes a shard's buffer from the shard's write latency (a PID controller, or a fixed size). The _node-window controller_ shrinks the node window on a 429 and grows it back (AIMD), or holds it fixed. Either can be turned off. See [Sizing batches](#sizing-batches). |
-| **Retry policy** | Optional. Decides, for each failed item, whether to send it again and after what delay. See [Retrying failed items](#retrying-failed-items).                                                                                                                                                                                                        |
+| Term | Meaning |
+| --- | --- |
+| **Item** | One action (`index`, `create`, `update`, `delete`) on one document, with its callbacks and optional `Metadata`. Exactly one of its callbacks runs, once: `OnSuccess` or `OnError`. |
+| **Job** | Not a type: the items added between two calls to `Flush`. `Flush` marks where a job ends. |
+| **Shard buffer** | The items bound for one shard, collected until the buffer is sent as one bulk request. |
+| **Governor** | A limit that holds work back. The bulk client has five, listed below. Each one that adapts is driven by a single signal. |
+| **Signal** | Something the bulk client observes about the cluster: a 429, how long a request took, the state of a node's write pool. A signal can drive a governor or inform a choice, such as which node to use, but on its own it holds nothing back. |
+| **Node window** | The governor on how many bytes may be in flight to a node at once. A 429 halves it, and it grows back slowly while the node accepts writes. |
+| **Controllers** | The logic behind the two governors that adapt. The _shard-buffer controller_ sizes a shard's buffer from the shard's write latency (a PID controller, or a fixed size). The _node-window controller_ shrinks the node window on a 429 and grows it back (AIMD), or holds it fixed. Either can be turned off. See [Sizing batches](#sizing-batches). |
+| **Retry policy** | Optional. Decides, for each failed item, whether to send it again and after what delay. See [Retrying failed items](#retrying-failed-items). |
 
 The seven governors, and the signal that drives each:
 
@@ -429,9 +429,9 @@ A gain of `0` turns that term off. The environment overrides are listed in [Envi
 
 The two controllers are independent, and either can be turned off on its own:
 
-| Setting                                         | Values                                                                                                                                                                                                                                    | Default      |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
-| `Sizing.Shard`, or `OPENSEARCH_GO_BULK_SHARD`   | `ShardPID` (`pid`): a shard's buffer follows how quickly the node serves its requests. `ShardFixed` (`fixed`): every buffer is `FlushBytes`, and the PID gains have no effect.                                                            | `ShardPID`   |
+| Setting | Values | Default |
+| --- | --- | --- |
+| `Sizing.Shard`, or `OPENSEARCH_GO_BULK_SHARD` | `ShardPID` (`pid`): a shard's buffer follows how quickly the node serves its requests. `ShardFixed` (`fixed`): every buffer is `FlushBytes`, and the PID gains have no effect. | `ShardPID` |
 | `Sizing.Target`, or `OPENSEARCH_GO_BULK_TARGET` | `TargetAIMD` (`aimd`): a node's window is shrunk when the node answers with a 429, and grows back slowly. `TargetFixed` (`fixed`): the window stays where it started, at `TargetBytes` or `MaxMemoryBytes`, and a 429 does not shrink it. | `TargetAIMD` |
 
 The zero values, `ShardUnset` and `TargetUnset`, select the defaults. With both turned off, every buffer is sent at `FlushBytes` and the node window never changes. Either way, the governors that do not adapt still apply: one request per shard, the node request limit, `MaxMemoryBytes`, and `NumWorkers` when set, as described under [The node-window controller](#the-node-window-controller).
