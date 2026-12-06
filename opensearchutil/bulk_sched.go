@@ -438,8 +438,8 @@ func (s *scheduler) sinkNode() *nodeState {
 //
 // It must be called with the lock held, and with the lock held since target.
 func (s *scheduler) add(item BulkIndexerItem, size, reserved int64, ss *shardState, ns *nodeState, order orderKey) {
-	s.bi.stats.itemBytes.Add(uint64(max(item.bodyBytes, 0)))
-	storeMax(&s.bi.stats.maxItemBytes, uint64(max(item.bodyBytes, 0)))
+	s.bi.stats.itemBytes.Add(nonNegative(item.bodyBytes))
+	storeMax(&s.bi.stats.maxItemBytes, nonNegative(item.bodyBytes))
 
 	s.enqueue(item, itemCost{size: size, reserved: reserved}, ss, ns, order)
 }
@@ -1039,7 +1039,7 @@ func (s *scheduler) dispatch(b *buffer) {
 	ss.inflight++
 	b.dispatched = true
 	b.queued = s.bi.now().Sub(b.sealedAt)
-	sojourn := uint64(max(b.queued, 0))
+	sojourn := nonNegative(b.queued)
 	ns.stats.requests.Add(1)
 	ns.stats.sojournNanos.Add(sojourn)
 	s.bi.stats.sojournNanos.Add(sojourn)
@@ -1152,16 +1152,7 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 		s.sealIfFull(ss.open)
 	}
 
-	// The slot this request freed goes first to a buffer already queued for it, so
-	// pump runs before sealFullest; see sealFullest.
-	s.pump()
-
-	// If Add is still waiting for memory this request did not free enough, send the
-	// next fullest buffer, if a slot is still free for it.
-	if s.bi.budget.waiting() > 0 {
-		s.sealFullest()
-	}
-	s.relieveWaitingNodes()
+	s.useFreedSlot()
 
 	s.Unlock()
 
@@ -1173,12 +1164,23 @@ func (s *scheduler) complete(b *buffer, result flushResult, err error) {
 
 		s.Lock()
 		s.inflight--
-		s.pump()
-		if s.bi.budget.waiting() > 0 {
-			s.sealFullest()
-		}
+		s.useFreedSlot()
 		s.Unlock()
 	}
+}
+
+// useFreedSlot hands the slot and memory a finished request freed to what waits for
+// them. A buffer already queued for the slot goes first, so pump runs before
+// sealFullest; see sealFullest. If Add is still waiting for memory the request did
+// not free enough, the next fullest buffer is sent, if a slot is still free for it,
+// and so is one for each node an Add waits on. It must be called with the lock
+// held.
+func (s *scheduler) useFreedSlot() {
+	s.pump()
+	if s.bi.budget.waiting() > 0 {
+		s.sealFullest()
+	}
+	s.relieveWaitingNodes()
 }
 
 // sealIndex seals the open buffers of index's shards, so that every document added

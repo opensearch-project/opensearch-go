@@ -13,9 +13,6 @@ import (
 	"time"
 )
 
-// unknownName is the name String gives a value of an enumeration it does not know.
-const unknownName = "unknown"
-
 // HoldReduction is why a node's hold window was halved; it indexes
 // [BulkTargetStats].HoldReductions.
 type HoldReduction int
@@ -165,11 +162,11 @@ func (ns *nodeState) storeStats() {
 func (ns *nodeState) loadStats() BulkTargetStats {
 	return BulkTargetStats{
 		Name:             ns.name,
-		InFlightRequests: uint64(max(ns.stats.inflight.Load(), 0)),
-		InFlightBytes:    uint64(max(ns.stats.flightBytes.Load(), 0)),
-		QueuedBuffers:    uint64(max(ns.stats.queued.Load(), 0)),
-		HeldBytes:        uint64(max(ns.held.Load(), 0)),
-		HoldWindow:       uint64(max(ns.stats.holdWindow.Load(), 0)),
+		InFlightRequests: nonNegative(ns.stats.inflight.Load()),
+		InFlightBytes:    nonNegative(ns.stats.flightBytes.Load()),
+		QueuedBuffers:    nonNegative(ns.stats.queued.Load()),
+		HeldBytes:        nonNegative(ns.held.Load()),
+		HoldWindow:       nonNegative(ns.stats.holdWindow.Load()),
 		HoldReductions: [numHoldReductions]uint64{
 			ns.stats.holdReductions[HoldReductionRejected].Load(),
 			ns.stats.holdReductions[HoldReductionSojourn].Load(),
@@ -178,10 +175,10 @@ func (ns *nodeState) loadStats() BulkTargetStats {
 		BlockedAddDuration: time.Duration(ns.stats.blockedNanos.Load()), //nolint:gosec // a duration fits int64
 		NumRequests:        ns.stats.requests.Load(),
 		SojournNanos:       ns.stats.sojournNanos.Load(),
-		RequestLimit:       uint64(max(ns.stats.requestLimit.Load(), 0)),
+		RequestLimit:       nonNegative(ns.stats.requestLimit.Load()),
 		ServerShare:        math.Float64frombits(ns.stats.serverShare.Load()),
-		WriteThreads:       uint64(max(ns.stats.writeThreads.Load(), 0)),
-		WindowBytes:        uint64(max(ns.stats.windowBytes.Load(), 0)),
+		WriteThreads:       nonNegative(ns.stats.writeThreads.Load()),
+		WindowBytes:        nonNegative(ns.stats.windowBytes.Load()),
 		NumRejections:      ns.stats.rejections.Load(),
 		Window:             math.Float64frombits(ns.stats.window.Load()),
 		BufferSize:         math.Float64frombits(ns.stats.bufferSize.Load()),

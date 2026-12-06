@@ -925,6 +925,13 @@ type bulkIndexerStats struct {
 	errorCounts       [numErrorLayers][numErrorKinds]atomic.Uint64
 }
 
+// nonNegative returns v as a uint64, and 0 for a negative v, for counters and
+// gauges that report a signed quantity, such as a duration or a size, that a
+// race or a clock step can leave below 0.
+func nonNegative[T ~int | ~int64](v T) uint64 {
+	return uint64(max(v, 0))
+}
+
 // storeMax raises m to v when v is larger. Once m has stopped rising it costs a load.
 func storeMax(m *atomic.Uint64, v uint64) {
 	for {
@@ -951,8 +958,8 @@ func (bi *bulkClient) sinceEpoch() time.Duration {
 // recordDone adds the latency of n items, totaling sum and the longest max, from
 // Add to the moment the bulk client was done with them.
 func (bi *bulkClient) recordDone(sum, maxLatency time.Duration) {
-	bi.stats.itemLatencyNanos.Add(uint64(max(sum, 0)))
-	storeMax(&bi.stats.maxItemLatencyNanos, uint64(max(maxLatency, 0)))
+	bi.stats.itemLatencyNanos.Add(nonNegative(sum))
+	storeMax(&bi.stats.maxItemLatencyNanos, nonNegative(maxLatency))
 }
 
 // NewBulkIndexer creates a new bulk client. It returns an error wrapping
@@ -1835,12 +1842,12 @@ func (bi *bulkClient) loadStats(dst *BulkIndexerStats) {
 		RequestDurationNanos:    bi.stats.requestDurationNanos.Load(),
 		MaxRequestDurationNanos: bi.stats.maxRequestDurationNanos.Load(),
 		RequestBytes:            bi.stats.requestBytes.Load(),
-		InFlightRequests:        uint64(max(bi.stats.inFlightRequests.Load(), 0)),
-		QueuedBuffers:           uint64(max(bi.stats.queuedBuffers.Load(), 0)),
-		BlockedShards:           uint64(max(bi.stats.blockedShards.Load(), 0)),
-		RetryBackoffItems:       uint64(max(bi.stats.retryBackoffItems.Load(), 0)),
+		InFlightRequests:        nonNegative(bi.stats.inFlightRequests.Load()),
+		QueuedBuffers:           nonNegative(bi.stats.queuedBuffers.Load()),
+		BlockedShards:           nonNegative(bi.stats.blockedShards.Load()),
+		RetryBackoffItems:       nonNegative(bi.stats.retryBackoffItems.Load()),
 
-		BufferedBytes:      uint64(max(bi.budget.inUse()-inFlight, 0)),
+		BufferedBytes:      nonNegative(bi.budget.inUse() - inFlight),
 		InFlightBytes:      uint64(inFlight),
 		NumBlockedAdds:     blocked,
 		BlockedAddDuration: blockedFor,
@@ -1849,7 +1856,7 @@ func (bi *bulkClient) loadStats(dst *BulkIndexerStats) {
 		NodeBlockedAddDuration: time.Duration(bi.stats.nodeBlockedNanos.Load()), //nolint:gosec // a duration fits int64
 		SojournNanos:           bi.stats.sojournNanos.Load(),
 
-		MaxMemoryBytes: uint64(max(bi.config.MaxMemoryBytes, 0)),
+		MaxMemoryBytes: nonNegative(bi.config.MaxMemoryBytes),
 		NumRejections:  bi.stats.numRejections.Load(),
 		NumTargets:     bi.stats.numNodes.Load(),
 		TargetWindow:   bi.stats.nodeWindow.load(),
@@ -2085,34 +2092,17 @@ func (w *worker) sendBuffer(b *buffer) {
 
 // waitNodeRoom waits for room to close, which it does when the node an Add waits
 // on holds less. The wait counts as one of Add's waits for memory, in the
-// statistics and for OnAddBlocked. It fails with ctx's error when ctx ends first,
-// and with errBudgetStopped when the bulk client is stopped or canceled first.
+// statistics and for OnAddBlocked, and as one for the node, in the job's and the
+// node's statistics. It fails with ctx's error when ctx ends first, and with
+// errBudgetStopped when the bulk client is stopped or canceled first.
 func (bi *bulkClient) waitNodeRoom(ctx context.Context, ns *nodeState, room <-chan struct{}) error {
-	b := bi.budget
-	b.blocked.Add(1)
 	bi.stats.nodeBlockedAdds.Add(1)
 	ns.stats.blockedAdds.Add(1)
-	start := b.now()
-	defer func() {
-		waited := b.now().Sub(start)
-		b.blockedTime.Add(int64(waited))
-		bi.stats.nodeBlockedNanos.Add(uint64(max(waited, 0)))
-		ns.stats.blockedNanos.Add(uint64(max(waited, 0)))
-		if b.onUnblock != nil {
-			b.onUnblock(ctx, waited)
-		}
-	}()
 
-	select {
-	case <-room:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-bi.workersDone():
-		return errBudgetStopped
-	case <-b.halt:
-		return errBudgetStopped
-	}
+	return bi.budget.wait(ctx, bi.workersDone(), room, func(waited time.Duration) {
+		bi.stats.nodeBlockedNanos.Add(nonNegative(waited))
+		ns.stats.blockedNanos.Add(nonNegative(waited))
+	})
 }
 
 // releaseLent returns the documents lent to the bulk client to their owners.
@@ -2596,9 +2586,9 @@ func (w *worker) send(ctx context.Context, attempt int) (retryBatch, error) {
 	// the time spent waiting between attempts is left out.
 	w.sent += int64(size)
 	w.busy += elapsed
-	w.bi.stats.requestDurationNanos.Add(uint64(max(elapsed, 0)))
-	storeMax(&w.bi.stats.maxRequestDurationNanos, uint64(max(elapsed, 0)))
-	w.bi.stats.requestBytes.Add(uint64(max(size, 0)))
+	w.bi.stats.requestDurationNanos.Add(nonNegative(elapsed))
+	storeMax(&w.bi.stats.maxRequestDurationNanos, nonNegative(elapsed))
+	w.bi.stats.requestBytes.Add(nonNegative(size))
 	w.observeResponse(blk, err, size)
 	if blk != nil && blk.Took >= 0 && elapsed > 0 {
 		w.took += time.Duration(blk.Took) * time.Millisecond
