@@ -74,7 +74,7 @@ func TestBulkIndexerAgainstACongestedCluster(t *testing.T) {
 				Fixed: time.Millisecond, PerByte: time.Second / (10 << 20), Jitter: time.Millisecond,
 				RejectItems: tt.rejectItems,
 			})
-			client := cluster.client(t, 50*time.Millisecond)
+			client := cluster.client(t)
 
 			// A policy that retries what the cluster refused, so every document is
 			// indexed in the end, as a production client configures it.
@@ -277,7 +277,7 @@ func TestBulkIndexerReachesASteadyState(t *testing.T) {
 				Fixed:      time.Millisecond, PerByte: time.Second / (10 << 20), Jitter: time.Millisecond,
 				WireDelay: tt.wire,
 			})
-			client := cluster.client(t, 50*time.Millisecond)
+			client := cluster.client(t)
 
 			lat := &latencies{}
 			bi, err := NewBulkIndexer(BulkIndexerConfig{
@@ -458,7 +458,7 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 		Indices:    map[string]int{"idx": 48},
 		Fixed:      time.Millisecond, PerByte: time.Second / (2 << 20), Jitter: time.Millisecond,
 	})
-	client := cluster.client(t, 50*time.Millisecond)
+	client := cluster.client(t)
 
 	events := &eventLog{}
 	bi, err := NewBulkIndexer(BulkIndexerConfig{

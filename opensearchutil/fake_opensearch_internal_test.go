@@ -81,6 +81,10 @@ type fakeOSConfig struct {
 	// plus PerByte for each byte of the request, plus up to Jitter more, drawn
 	// uniformly.
 	Fixed, PerByte, Jitter time.Duration
+	// Slowdown multiplies what a bulk request costs on the node of that index, so
+	// that one node can be slower than the rest. A node with no entry, or one of 0,
+	// costs what the others do.
+	Slowdown []float64
 
 	// WireDelay holds each bulk response, after the node has answered, for up to
 	// WireDelay, drawn uniformly, as a network whose latency varies would. It is
@@ -330,7 +334,9 @@ func (b *fakeBreaker) stats() map[string]any {
 type fakeOSNode struct {
 	c              *fakeOpenSearch
 	name, id, addr string
-	pools          map[string]*fakePool
+	// index is the node's place in the cluster: it is node n<index>.
+	index int
+	pools map[string]*fakePool
 	// inFlight and parent are the in_flight_requests and parent breakers; the
 	// others never hold anything.
 	inFlight, parent fakeBreaker
@@ -375,6 +381,7 @@ func newFakeOpenSearch(cfg fakeOSConfig) *fakeOpenSearch {
 	for i := range cfg.Nodes {
 		n := &fakeOSNode{
 			c:     c,
+			index: i,
 			name:  fmt.Sprintf("n%d", i),
 			id:    fmt.Sprintf("node-id-%d", i),
 			addr:  fmt.Sprintf("127.0.0.1:%d", 9200+i),
@@ -407,16 +414,21 @@ func (c *fakeOpenSearch) nodeOf(shard int) *fakeOSNode {
 	return c.nodes[shard%len(c.nodes)]
 }
 
+// fakeStatsInterval is how often a client of a fakeOpenSearch polls each node's
+// statistics: often enough that the transport sees a node's write pool within a
+// few requests.
+const fakeStatsInterval = 50 * time.Millisecond
+
 // client returns a client over the real transport, seeded with the first node,
 // that has discovered every node, placed the shards of every index, and polls each
-// node's statistics every statsInterval.
-func (c *fakeOpenSearch) client(t *testing.T, statsInterval time.Duration) *opensearchapi.Client {
+// node's statistics every fakeStatsInterval.
+func (c *fakeOpenSearch) client(t *testing.T) *opensearchapi.Client {
 	t.Helper()
 
 	client := newBulkTestClient(t, c.roundTrip, func(cfg *opensearchapi.Config) {
 		cfg.Client.Addresses = []string{c.seed()}
 		cfg.Client.DiscoverNodesOnStart = new(false)
-		cfg.Client.NodeStatsInterval = statsInterval
+		cfg.Client.NodeStatsInterval = fakeStatsInterval
 	})
 
 	router := ClientShardRouter(client)
@@ -769,11 +781,14 @@ func (c *fakeOpenSearch) wire(ctx context.Context) {
 	}
 }
 
-// cost is what indexing size bytes keeps a write thread for.
-func (c *fakeOpenSearch) cost(size int) time.Duration {
+// cost is what indexing size bytes keeps one of n's write threads for.
+func (c *fakeOpenSearch) cost(n *fakeOSNode, size int) time.Duration {
 	work := c.cfg.Fixed + time.Duration(size)*c.cfg.PerByte
 	if c.cfg.Jitter > 0 {
 		work += rand.N(c.cfg.Jitter)
+	}
+	if n.index < len(c.cfg.Slowdown) && c.cfg.Slowdown[n.index] > 0 {
+		work = time.Duration(float64(work) * c.cfg.Slowdown[n.index])
 	}
 
 	return work
@@ -850,7 +865,7 @@ func (c *fakeOpenSearch) bulk(n *fakeOSNode, req *http.Request, defaultIndex str
 
 	if !c.cfg.RejectItems {
 		pool := n.pools[poolNameWrite]
-		if !pool.run(req.Context(), c.cost(int(size))) {
+		if !pool.run(req.Context(), c.cost(n, int(size))) {
 			n.poolRejects.Add(1)
 
 			return errorResponse(http.StatusTooManyRequests, n.rejection(pool))
@@ -889,7 +904,7 @@ func (c *fakeOpenSearch) bulk(n *fakeOSNode, req *http.Request, defaultIndex str
 				partBytes += items[i].bytes
 			}
 			pool := owner.pools[poolNameWrite]
-			if pool.run(ctx, c.cost(partBytes)) {
+			if pool.run(ctx, c.cost(owner, partBytes)) {
 				owner.primary.Add(int64(partBytes))
 				owner.indexedItems.Add(int64(len(idx)))
 
