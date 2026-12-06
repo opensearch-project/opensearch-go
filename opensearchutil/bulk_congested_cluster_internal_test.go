@@ -473,6 +473,7 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 	n := added()
 	require.NoError(t, bi.Close(t.Context()))
 	final := bi.Stats()
+	finalTargets := bi.GetTargetStats(nil)
 	require.EqualValues(t, n, final.NumIndexed)
 
 	require.NotZero(t, stats.SojournNanos, "buffers report the time they queued")
@@ -487,8 +488,10 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 	events.mu.Unlock()
 	require.EqualValues(t, final.SojournNanos, queued, "each request event carries its buffer's share of SojournNanos")
 	require.NotZero(t, stats.NumNodeBlockedAdds, "Add waited for a node, not only for MaxMemoryBytes")
-	require.LessOrEqual(t, stats.NumNodeBlockedAdds, stats.NumBlockedAdds)
-	require.LessOrEqual(t, stats.NodeBlockedAddDuration, stats.BlockedAddDuration)
+	// GetStats loads each counter on its own, so the part and the whole are
+	// compared once nothing moves them.
+	require.LessOrEqual(t, final.NumNodeBlockedAdds, final.NumBlockedAdds)
+	require.LessOrEqual(t, final.NodeBlockedAddDuration, final.BlockedAddDuration)
 
 	require.Len(t, targets, nodes)
 	var nodeBlocked uint64
@@ -509,7 +512,12 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 			ts.ServerShare, ts.WindowBytes>>10, ts.NumBlockedAdds, ts.BlockedAddDuration.Round(time.Millisecond),
 			nanos(ts.SojournNanos/max(ts.NumRequests, 1)).Round(time.Microsecond))
 	}
-	require.Equal(t, stats.NumNodeBlockedAdds, nodeBlocked, "the nodes' waits add up to the job's")
+	var finalNodeBlocked uint64
+	for _, ts := range finalTargets {
+		finalNodeBlocked += ts.NumBlockedAdds
+	}
+	require.NotZero(t, nodeBlocked)
+	require.Equal(t, final.NumNodeBlockedAdds, finalNodeBlocked, "the nodes' waits add up to the job's")
 }
 
 // nanos is n nanoseconds as a time.Duration, saturating at the longest one.
