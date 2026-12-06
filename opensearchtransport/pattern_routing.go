@@ -6,10 +6,7 @@
 
 package opensearchtransport
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // isIndexPattern reports whether a request-path index segment names more than
 // one index: a wildcard or a comma list.
@@ -54,27 +51,23 @@ func matchIndexWildcard(pattern, name string) bool {
 	}
 }
 
-// patternElems splits a pattern key into its comma-separated elements. ok is
-// false for a key that cannot be resolved safely: an exclusion ("-x"), date
-// math ("<x>"), "_all", or an empty element.
-func patternElems(key string) ([]string, bool) {
-	elems := strings.Split(key, ",")
-	for _, e := range elems {
+// resolvablePattern reports whether every comma-separated element of key can
+// be resolved safely. It is false for an exclusion ("-x"), date math ("<x>"),
+// "_all", or an empty element.
+func resolvablePattern(key string) bool {
+	for e := range strings.SplitSeq(key, ",") {
 		if e == "" || e[0] == '-' || e[0] == '<' || e == "_all" {
-			return nil, false
+			return false
 		}
 	}
-	return elems, true
+	return true
 }
 
 // patternScanCost is the number of glob matches resolving key costs against
 // indexCount indexes. A key with no '*' resolves by direct lookup and an
 // unresolvable key is never scanned, so both cost nothing.
 func patternScanCost(key string, indexCount int) int {
-	if !strings.Contains(key, "*") {
-		return 0
-	}
-	if _, ok := patternElems(key); !ok {
+	if !strings.Contains(key, "*") || !resolvablePattern(key) {
 		return 0
 	}
 	return indexCount
@@ -82,24 +75,20 @@ func patternScanCost(key string, indexCount int) int {
 
 // resolveIndexPattern tallies, per node, the shards of every index in
 // placement that key selects. ok is false when the key cannot be resolved
-// safely, in which case callers keep today's routing: see [patternElems], plus
-// an exact name absent from placement (alias or data stream) and no matching
-// shards. A wrong tally can only pick a worse coordinator, never change
-// results.
+// safely, in which case callers keep today's routing: see
+// [resolvablePattern], plus an exact name absent from placement (alias or data
+// stream) and no matching shards. A wrong tally can only pick a worse
+// coordinator, never change results.
 //
 // A glob that does not start with '.' skips names that do, as OpenSearch does
 // for dot-prefixed indexes. Each index counts once however many elements
 // select it.
 func resolveIndexPattern(key string, placement map[string]*indexShardPlacement) (map[string]*shardNodeInfo, bool) {
-	elems, ok := patternElems(key)
-	if !ok {
+	if !resolvablePattern(key) {
 		return nil, false
 	}
-	var globs []string
-	for _, e := range elems {
-		if strings.Contains(e, "*") {
-			globs = append(globs, e)
-		} else if _, ok := placement[e]; !ok {
+	for e := range strings.SplitSeq(key, ",") {
+		if _, ok := placement[e]; !ok && !strings.Contains(e, "*") {
 			return nil, false
 		}
 	}
@@ -116,16 +105,25 @@ func resolveIndexPattern(key string, placement map[string]*indexShardPlacement) 
 			agg.Replicas += info.Replicas
 		}
 	}
-	if len(globs) == 0 {
-		// Direct lookup; a repeated name counts once.
-		for i, e := range elems {
-			if !slices.Contains(elems[:i], e) {
+	if !strings.Contains(key, "*") {
+		// Direct lookup; a repeated name counts once. key[:len(key)-len(rest)]
+		// is the list before e.
+		rest := key
+		for rest != "" {
+			e, after, _ := strings.Cut(rest, ",")
+			if !listHas(key[:len(key)-len(rest)], e) {
 				add(placement[e])
 			}
+			rest = after
 		}
 	} else {
+		selects := listSelects
+		if !strings.Contains(key, ",") {
+			// A lone glob skips the per-index scan for commas.
+			selects = elemSelects
+		}
 		for name, p := range placement {
-			if slices.ContainsFunc(elems, func(e string) bool { return elemSelects(e, name) }) {
+			if selects(key, name) {
 				add(p)
 			}
 		}
@@ -134,6 +132,26 @@ func resolveIndexPattern(key string, placement map[string]*indexShardPlacement) 
 		return nil, false
 	}
 	return nodes, true
+}
+
+// listHas reports whether the comma list has elem as one of its elements.
+func listHas(list, elem string) bool {
+	for e := range strings.SplitSeq(list, ",") {
+		if e == elem {
+			return true
+		}
+	}
+	return false
+}
+
+// listSelects reports whether any element of the comma list key selects name.
+func listSelects(key, name string) bool {
+	for e := range strings.SplitSeq(key, ",") {
+		if elemSelects(e, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func elemSelects(elem, name string) bool {
