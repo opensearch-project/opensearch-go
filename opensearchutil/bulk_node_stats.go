@@ -64,7 +64,9 @@ type BulkTargetStats struct {
 	// HoldWindow is the most the bulk client lets itself hold for the node before
 	// Add waits for the node to drain some of it: its congestion window on held
 	// bytes, which a 429, or buffers queued longer than a request to the node takes,
-	// halves (GAUGE, bytes). It is MaxMemoryBytes until the node has shown a queue.
+	// halves (GAUGE, bytes). It is MaxMemoryBytes until the node reports its write
+	// pool, then starts at two full buffers for each request the node may have
+	// out and grows from there.
 	HoldWindow uint64
 	// HoldReductions counts the times the node's hold window was halved, by cause:
 	// HoldReductions[HoldReductionRejected] for a 429 from the node, and

@@ -16,7 +16,8 @@ import (
 )
 
 // TestHoldWindow: a node's hold window is a congestion window in TCP's terms. It
-// starts at maxCwnd and admits anything there. A buffer whose sojourn in the bulk
+// starts at maxCwnd and admits anything there, until it is started at its initial
+// window, from which it doubles each round trip until a reduction. A buffer whose sojourn in the bulk
 // client was longer than srtt, or a 429, halves it to what is held, and never below
 // two mss. As NewReno does, it is not reduced again until the node has accepted
 // what was out to it at the reduction, and in congestion avoidance it grows by mss for
@@ -86,6 +87,60 @@ func TestHoldWindow(t *testing.T) {
 		w := newHoldWindow(mss, maxCwnd)
 		require.True(t, w.rejected(100, 100))
 		require.Equal(t, 2*mss, w.cwnd)
+	})
+
+	t.Run("start sets the initial window once", func(t *testing.T) {
+		t.Parallel()
+
+		w := newHoldWindow(mss, maxCwnd)
+		w.start(0)
+		require.Equal(t, maxCwnd, w.cwnd, "a node with no request limit stays wide open")
+		w.start(1_000)
+		require.Equal(t, int64(1_000), w.cwnd)
+		w.start(3_000)
+		require.Equal(t, int64(1_000), w.cwnd, "the window starts once")
+	})
+
+	t.Run("start keeps a reduction", func(t *testing.T) {
+		t.Parallel()
+
+		w := newHoldWindow(mss, maxCwnd)
+		w.rejected(800, 800)
+		w.start(1_000)
+		require.Equal(t, int64(400), w.cwnd)
+	})
+
+	t.Run("start is no less than minCwnd", func(t *testing.T) {
+		t.Parallel()
+
+		w := newHoldWindow(mss, maxCwnd)
+		w.start(1)
+		require.Equal(t, 2*mss, w.cwnd)
+	})
+
+	t.Run("slow start doubles in a round trip until reduced", func(t *testing.T) {
+		t.Parallel()
+
+		w := newHoldWindow(mss, maxCwnd)
+		w.start(1_000)
+		for acked := int64(0); acked < 1_000; acked += mss {
+			w.ack(mss, rtt, 0, 1_000, 1_000)
+		}
+		require.Equal(t, int64(2_000), w.cwnd, "a window's worth accepted doubles it")
+		require.True(t, w.ack(mss, rtt, 2*rtt, 2_000, 1_000))
+		require.Equal(t, int64(1_000), w.cwnd)
+		require.Equal(t, int64(1_000), w.ssthresh, "the reduction ends slow start")
+		w.ack(mss, rtt, 0, 1_000, 1_000)
+		require.Equal(t, int64(1_000), w.cwnd, "past ssthresh, growth is by mss a window")
+	})
+
+	t.Run("slow start stops at maxCwnd", func(t *testing.T) {
+		t.Parallel()
+
+		w := newHoldWindow(mss, maxCwnd)
+		w.start(maxCwnd - mss)
+		w.ack(10*mss, rtt, 0, 0, 0)
+		require.Equal(t, maxCwnd, w.cwnd)
 	})
 
 	t.Run("grows by mss for each cwnd accepted", func(t *testing.T) {

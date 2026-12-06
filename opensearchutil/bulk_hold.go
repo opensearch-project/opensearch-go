@@ -29,16 +29,24 @@ import "time"
 //     latency, so a node that is slow, or far away, keeps its window.
 //
 // The window starts at maxCwnd, MaxMemoryBytes, where it holds back nothing that
-// MaxMemoryBytes would not, so that no node is held back before it has shown what
-// it drains. Either signal sets cwnd to half of what is held, and never below
-// minCwnd, two full buffers: one out and one filling. As NewReno does (RFC 6582),
+// MaxMemoryBytes would not, until the node reports its write pool. It then starts
+// over at an initial window, two full buffers for each request the node may have
+// out: about what is out to the node and filling behind it once its write threads
+// are busy, from Little's law. From there it is in slow start (RFC 5681): cwnd
+// grows by every byte the node accepts, about doubling each round trip, until a
+// signal reduces it, so a node that drains faster than the initial window allows
+// reaches its operating point in a few round trips, and one slower holds little
+// before the first reduction. Either signal sets cwnd to half of what is held,
+// and ssthresh to the result, and never below minCwnd, two full buffers: one out
+// and one filling. As NewReno does (RFC 6582),
 // it does not reduce the window again until the node has accepted the bytes that
 // were out to it when it last did, about one round trip: those requests were sent
 // before the reduction, and their answers say nothing about it. Only the bytes
 // out count, not the queue behind them, so a deep queue does not keep the window
 // from coming down while it drains. Otherwise it is in
-// congestion avoidance, with appropriate byte counting (RFC 3465): cwnd grows by
-// mss, one full buffer, for each cwnd of bytes the node accepts.
+// congestion avoidance, with appropriate byte counting (RFC 3465): at ssthresh or
+// above, cwnd grows by mss, one full buffer, for each cwnd of bytes the node
+// accepts.
 //
 // A shard with no sealed buffer waiting is not held to the window, so that each
 // shard may go on filling a buffer while its request is out, whatever the others on
@@ -60,6 +68,12 @@ type holdWindow struct {
 	acked int64
 	// recover is what acked must reach before the window is reduced again.
 	recover int64
+	// ssthresh is the slow start threshold. Below it cwnd grows by every byte the
+	// node accepts; at or above it, by mss for each cwnd accepted.
+	ssthresh int64
+	// started is set once the window has left maxCwnd for its initial window; see
+	// start.
+	started bool
 	// srtt is the smoothed time a request to the node takes; 0 until a request has
 	// been answered.
 	srtt time.Duration
@@ -68,7 +82,22 @@ type holdWindow struct {
 // newHoldWindow returns a window that starts at maxCwnd and is kept between two of
 // mss and maxCwnd.
 func newHoldWindow(mss, maxCwnd int64) *holdWindow {
-	return &holdWindow{cwnd: maxCwnd, minCwnd: min(2*mss, maxCwnd), maxCwnd: maxCwnd, mss: mss}
+	return &holdWindow{cwnd: maxCwnd, minCwnd: min(2*mss, maxCwnd), maxCwnd: maxCwnd, mss: mss, ssthresh: maxCwnd}
+}
+
+// start sets the window to its initial window, iw bytes and no less than
+// minCwnd, the first time it is called with iw above 0, and enters slow start.
+// It does nothing to a window that has started, or that a signal has already
+// reduced, or that is fixed.
+func (w *holdWindow) start(iw int64) {
+	if w.started || iw <= 0 || w.fixed() {
+		return
+	}
+	w.started = true
+	if w.cwnd < w.maxCwnd {
+		return
+	}
+	w.cwnd = min(max(iw, w.minCwnd), w.maxCwnd)
 }
 
 // fixed reports whether the window never changes: its floor is its ceiling.
@@ -105,6 +134,11 @@ func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held, flight int64
 		return true
 	}
 
+	if w.cwnd < w.ssthresh {
+		w.cwnd = min(w.ssthresh, w.cwnd+n)
+
+		return false
+	}
 	w.bytesAcked += n
 	if w.bytesAcked >= w.cwnd {
 		w.bytesAcked -= w.cwnd
@@ -130,6 +164,8 @@ func (w *holdWindow) reduce(held, flight int64) bool {
 	}
 
 	w.cwnd = max(w.minCwnd, min(held, w.cwnd)/2)
+	w.ssthresh = w.cwnd
+	w.started = true
 	w.bytesAcked = 0
 	w.recover = w.acked + flight
 

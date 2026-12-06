@@ -474,8 +474,9 @@ func (s *scheduler) target(key *shardKey, node Node) (*shardState, *nodeState) {
 	return ss, ns
 }
 
-// newHold returns a node's hold window. It starts at MaxMemoryBytes and is kept
-// between two full buffers and that; with TargetFixed it stays at MaxMemoryBytes.
+// newHold returns a node's hold window. It starts at MaxMemoryBytes, until
+// nodeAdmits gives it its initial window, and is kept between two full buffers
+// and that; with TargetFixed it stays at MaxMemoryBytes.
 func (s *scheduler) newHold() *holdWindow {
 	ceiling := int64(s.bi.config.MaxMemoryBytes)
 	buffer := int64(s.bi.config.FlushBytes)
@@ -493,8 +494,18 @@ func (s *scheduler) newHold() *holdWindow {
 // waiting is queueing in the bulk client, which is what the window bounds. It must
 // be called with the lock held.
 func (s *scheduler) nodeAdmits(ss *shardState, ns *nodeState, n int64) bool {
+	if !ns.hold.started {
+		ns.hold.start(initialHoldBuffers * int64(ns.nodeReqLimit()) * int64(s.bi.config.FlushBytes))
+	}
+
 	return ss.pending == ss.inflight || ns.hold.admits(ns.held.Load(), n)
 }
+
+// initialHoldBuffers is the hold window a node starts with, in full buffers for
+// each request the node may have out: one out and one filling behind it. A node
+// whose write pool size is not known has no request limit, and its window stays
+// at MaxMemoryBytes until a signal reduces it.
+const initialHoldBuffers = 2
 
 // waitRoom returns a channel closed when ns next holds less, for an Add that the
 // node's hold window does not admit. Memory comes back as requests finish, so the
