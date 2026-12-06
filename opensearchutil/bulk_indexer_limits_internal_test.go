@@ -377,16 +377,16 @@ func idsOnNode(t *testing.T, cluster *fakeCluster, index, node string, n int) []
 	t.Helper()
 
 	ids := make([]string, 0, n)
-	seen := map[int]bool{}
+	seen := map[int]struct{}{}
 	for i := 0; len(ids) < n; i++ {
-		require.Less(t, i, 100_000, "the index has fewer than %d shards on %s", n, node)
+		require.Less(t, i, 100_000, "the index has fewer than %d shards on %q", n, node)
 		id := fmt.Sprintf("%s-%04d", node, i)
 		target, ok := lookupOne(cluster, index, id)
 		require.True(t, ok)
-		if target.Node.Name != node || seen[target.Shard] {
+		if _, dup := seen[target.Shard]; dup || target.Node.Name != node {
 			continue
 		}
-		seen[target.Shard] = true
+		seen[target.Shard] = struct{}{}
 		ids = append(ids, id)
 	}
 

@@ -98,7 +98,7 @@ func TestBulkIndexerAgainstACongestedCluster(t *testing.T) {
 				r := runCongested(t, cluster, bi, docs, docBytes)
 				require.Empty(t, cluster.unknownRequests(), "the transport asked for nothing the fake does not serve")
 
-				t.Logf("%s: %.1f MiB/s in %s; per node: outstanding mean %.1f peak %d, threads busy %.0f%% peak %d, "+
+				t.Logf("%q: %.1f MiB/s in %s; per node: outstanding mean %.1f peak %d, threads busy %.0f%% peak %d, "+
 					"queue peak %d, queue wait %s/req; 429s: request %d, breaker %d, item %d; "+
 					"client: requests %d (%.0f KiB mean), NumRejections %d, byte window min %.3f mean median %.2f; "+
 					"transport: stats polls %d, write cwnd %d..%d, overloaded in %d samples",
@@ -329,7 +329,7 @@ func TestBulkIndexerReachesASteadyState(t *testing.T) {
 						waitPerReq = time.Duration(wait / completed)
 					}
 					p50, p99, acked := lat.percentiles()
-					t.Logf("%s interval %d: %.1f MiB/s, threads busy %.0f%%, 429s %d, queue peak %d, "+
+					t.Logf("%q interval %d: %.1f MiB/s, threads busy %.0f%%, 429s %d, queue peak %d, "+
 						"outstanding peak %d, queue wait %s/req, Add to OnSuccess p50 %s p99 %s (%d docs)",
 						name, i+1, float64(indexed)/elapsed.Seconds()/(1<<20),
 						100*float64(busy)/float64(elapsed)/float64(nodes*threads),
@@ -518,7 +518,7 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 			require.NotZero(t, ts.SojournDuration, ts.Name)
 			require.NotZero(t, ts.NumRequests, ts.Name)
 			reductions += ts.HoldReductions[HoldReductionSojourn]
-			t.Logf("%s: held %d KiB of %d KiB, reductions %v, request limit %d (threads %d, share %.2f), window %d KiB, "+
+			t.Logf("%q: held %d KiB of %d KiB, reductions %v, request limit %d (threads %d, share %.2f), window %d KiB, "+
 				"blocked adds %d for %s, sojourn mean %s",
 				ts.Name, ts.HeldBytes>>10, ts.HoldWindow>>10, ts.HoldReductions, ts.RequestLimit, ts.WriteThreads,
 				ts.ServerShare, ts.WindowBytes>>10, ts.NumBlockedAdds, ts.BlockedAddDuration.Round(time.Millisecond),

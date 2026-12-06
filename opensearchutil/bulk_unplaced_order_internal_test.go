@@ -251,7 +251,7 @@ func TestBulkIndexerRepeatedIDWaitsAlone(t *testing.T) {
 			require.Contains(t, bySeq[id], 100+i, "none lost")
 		}
 		for id, seqs := range bySeq {
-			require.IsIncreasing(t, seqs, "the documents of %s reach the server in the order added", id)
+			require.IsIncreasing(t, seqs, "the documents of %q reach the server in the order added", id)
 		}
 	})
 }

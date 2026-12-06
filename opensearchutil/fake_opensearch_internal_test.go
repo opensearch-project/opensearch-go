@@ -39,13 +39,18 @@ import (
 // is an atomic read when the transport asks for it, so the transport's congestion
 // control acts on the node as it is.
 type fakeOpenSearch struct {
+	// cfg, nodes, byAddr and shardMaps are set up by newFakeOpenSearch and not
+	// changed after, so requests read them without a lock.
 	cfg       fakeOSConfig
 	nodes     []*fakeOSNode
 	byAddr    map[string]*fakeOSNode
 	shardMaps map[string]ShardMap
 
-	unknownMu sync.Mutex
-	unknown   map[string]int
+	// unknown counts the requests the fake did not serve, by method and path.
+	unknown struct {
+		sync.Mutex
+		reqs map[string]int
+	}
 }
 
 // fakeOSConfig sets up a fakeOpenSearch. The zero value of each field takes the
@@ -372,8 +377,8 @@ func newFakeOpenSearch(cfg fakeOSConfig) *fakeOpenSearch {
 		cfg:       cfg,
 		byAddr:    map[string]*fakeOSNode{},
 		shardMaps: map[string]ShardMap{},
-		unknown:   map[string]int{},
 	}
+	c.unknown.reqs = map[string]int{}
 	for index, shards := range cfg.Indices {
 		c.shardMaps[index] = DefaultShardMap(shards)
 	}
@@ -438,10 +443,10 @@ func (c *fakeOpenSearch) client(t *testing.T) *opensearchapi.Client {
 	// and where its shards are.
 	require.Eventually(t, func() bool {
 		for index, m := range c.shardMaps {
-			placed := map[string]bool{}
+			placed := map[string]struct{}{}
 			for i := 0; i < 8*m.PrimaryShards && len(placed) < min(len(c.nodes), m.PrimaryShards); i++ {
 				if target, known := lookupOne(router, index, fmt.Sprint("probe-", i)); known && target.Node.Conn != nil {
-					placed[target.Node.Name] = true
+					placed[target.Node.Name] = struct{}{}
 				}
 			}
 			if len(placed) < min(len(c.nodes), m.PrimaryShards) {
@@ -488,20 +493,20 @@ func (c *fakeOpenSearch) roundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 
-	c.unknownMu.Lock()
-	c.unknown[req.Method+" "+path]++
-	c.unknownMu.Unlock()
+	c.unknown.Lock()
+	c.unknown.reqs[req.Method+" "+path]++
+	c.unknown.Unlock()
 
 	return jsonResponse(http.StatusNotFound, `{"error":{"type":"fake_not_found","reason":"not served by the fake"},"status":404}`), nil
 }
 
 // unknownRequests lists the requests the fake did not serve.
 func (c *fakeOpenSearch) unknownRequests() []string {
-	c.unknownMu.Lock()
-	defer c.unknownMu.Unlock()
+	c.unknown.Lock()
+	defer c.unknown.Unlock()
 
-	reqs := make([]string, 0, len(c.unknown))
-	for r := range c.unknown {
+	reqs := make([]string, 0, len(c.unknown.reqs))
+	for r := range c.unknown.reqs {
 		reqs = append(reqs, r)
 	}
 	slices.Sort(reqs)
@@ -542,13 +547,17 @@ func (c *fakeOpenSearch) nodesAPI(local *fakeOSNode, segs []string) (*http.Respo
 	if stats {
 		segs = segs[1:]
 	}
-	metrics := map[string]bool{}
+	metrics := map[string]struct{}{}
 	if len(segs) > 0 {
 		for m := range strings.SplitSeq(segs[0], ",") {
-			metrics[m] = true
+			metrics[m] = struct{}{}
 		}
 	}
-	want := func(m string) bool { return len(metrics) == 0 || metrics[m] }
+	want := func(m string) bool {
+		_, ok := metrics[m]
+
+		return len(metrics) == 0 || ok
+	}
 
 	out := make(map[string]any, len(nodes))
 	for _, n := range nodes {

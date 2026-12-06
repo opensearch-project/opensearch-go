@@ -73,7 +73,7 @@ func TestBulkIndexerHoldsBackOnlyTheSlowNode(t *testing.T) {
 		require.EqualValues(t, n, bi.Stats().NumIndexed)
 
 		for _, node := range truth {
-			require.Zero(t, node.PoolRejects+node.BreakerRejects+node.ItemRejects, "%s: no 429s", node.Name)
+			require.Zero(t, node.PoolRejects+node.BreakerRejects+node.ItemRejects, "%q: no 429s", node.Name)
 		}
 		slow := truth[0]
 		require.Equal(t, "n0", slow.Name)
@@ -93,10 +93,10 @@ func TestBulkIndexerHoldsBackOnlyTheSlowNode(t *testing.T) {
 			b := before[ts.Name]
 			reqs := max(ts.NumRequests-b.NumRequests, 1)
 			sojourn[ts.Name] = (ts.SojournDuration - b.SojournDuration) / time.Duration(reqs) //nolint:gosec // a request count fits int64
-			t.Logf("%s: hold window %d KiB, held %d KiB, sojourn %s", ts.Name, ts.HoldWindow>>10, ts.HeldBytes>>10, sojourn[ts.Name])
+			t.Logf("%q: hold window %d KiB, held %d KiB, sojourn %s", ts.Name, ts.HoldWindow>>10, ts.HeldBytes>>10, sojourn[ts.Name])
 		}
 		for _, fast := range []string{"n1", "n2"} {
-			require.Less(t, sojourn[fast], sojourn["n0"]/10, "%s's buffers do not queue behind the slow node's", fast)
+			require.Less(t, sojourn[fast], sojourn["n0"]/10, "%q: its buffers do not queue behind the slow node's", fast)
 		}
 	})
 }
