@@ -84,7 +84,8 @@ func (s *slowBulk) maxPeak() int {
 
 // TestBulkIndexerSendsShardsToANodeInParallel_Integration writes to an index with
 // more shards on a node than the client has CPUs, over a network slow enough that
-// requests overlap: each _bulk response is held up to 100ms, 50ms on average. A request out waits on the network and the node, not on a CPU
+// requests overlap: each _bulk response is held up to 100ms, 50ms on average. A
+// request out waits on the network and the node, not on a CPU
 // here, so the bulk client must not hold a node to the local CPU count: it sends
 // each ready shard as its own request, and more than GOMAXPROCS of them are out
 // to a node at once. The throughput is logged, to follow it from run to run; the
