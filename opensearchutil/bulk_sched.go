@@ -911,37 +911,38 @@ func (s *scheduler) sealAllOpen(trigger flushTrigger, ctx context.Context) {
 // shard has no request out. A buffer that has to wait does not hold up the ones
 // behind it, except for later buffers of its own shard, which must not overtake it.
 //
-// With NumWorkers set the requests it allows are handed out a round at a time:
-// each round takes the oldest buffer that may go for each node, and sends them
-// the node with the fewest requests out first. When NumWorkers is short of what
-// the queue could use, the nodes share it instead of the first buffers sealed
-// taking it all.
+// Without NumWorkers nothing is short but the nodes' own room, so one pass over the
+// queue sends all it can; see pumpPass. With NumWorkers the requests are handed out
+// a round at a time, so that the nodes share the workers; see pumpRound.
 func (s *scheduler) pump() {
 	if s.stopped || len(s.sealed) == 0 {
 		return
 	}
 
 	if s.bi.config.NumWorkers <= 0 {
-		s.pass++
-		remaining := s.sealed[:0]
-		for _, b := range s.sealed {
-			if !s.mayGo(b) {
-				remaining = append(remaining, b)
-
-				continue
-			}
-			s.dispatch(b)
+		s.pumpPass()
+	} else {
+		for s.pumpRound() {
 		}
-		clear(s.sealed[len(remaining):])
-		s.sealed = remaining
-		s.trackQueued()
-
-		return
-	}
-
-	for s.pumpRound() {
 	}
 	s.trackQueued()
+}
+
+// pumpPass sends, in the order they were sealed, every sealed buffer that may go,
+// and keeps the others queued in that order. It must be called with the lock held.
+func (s *scheduler) pumpPass() {
+	s.pass++
+	remaining := s.sealed[:0]
+	for _, b := range s.sealed {
+		if !s.mayGo(b) {
+			remaining = append(remaining, b)
+
+			continue
+		}
+		s.dispatch(b)
+	}
+	clear(s.sealed[len(remaining):])
+	s.sealed = remaining
 }
 
 // mayGo reports whether sealed buffer b may be sent now, in pass s.pass: its shard
@@ -982,8 +983,10 @@ func (s *scheduler) mayGo(b *buffer) bool {
 }
 
 // pumpRound sends at most one buffer to each node, the oldest that may go, the
-// nodes with the fewest requests out first, and reports whether it sent any. It
-// must be called with the lock held.
+// nodes with the fewest requests out first, and reports whether it sent any. When
+// NumWorkers is short of what the queue could use, rounds have the nodes share it
+// instead of the first buffers sealed taking it all. It must be called with the
+// lock held.
 func (s *scheduler) pumpRound() bool {
 	s.pass++
 
