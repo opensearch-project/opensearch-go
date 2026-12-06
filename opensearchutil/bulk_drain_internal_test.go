@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,7 +105,7 @@ func TestBulkIndexerAddRacingCloseIsSentOrRefused(t *testing.T) {
 		const adders = 8
 		var wg sync.WaitGroup
 		start := make(chan struct{})
-		var refused atomic.Int64
+		var refused, added atomic.Int64
 		for a := range adders {
 			wg.Go(func() {
 				<-start
@@ -122,11 +123,16 @@ func TestBulkIndexerAddRacingCloseIsSentOrRefused(t *testing.T) {
 
 						return
 					}
+					added.Add(1)
 				}
 			})
 		}
 		close(start)
-		time.Sleep(time.Millisecond)
+		// Close once the adders have added some documents, so that Adds run on both
+		// sides of it.
+		for added.Load() < adders {
+			runtime.Gosched()
+		}
 		require.NoError(t, bi.Close(t.Context()))
 		wg.Wait()
 

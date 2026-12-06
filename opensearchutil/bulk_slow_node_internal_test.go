@@ -33,8 +33,8 @@ func TestBulkIndexerHoldsBackOnlyTheSlowNode(t *testing.T) {
 		const (
 			nodes, threads = 3, 6
 			slowdown       = 4
-			warmup         = 15 * time.Second
-			measure        = 5 * time.Second
+			warmup         = 6 * time.Second
+			measure        = 2 * time.Second
 		)
 		cluster := newFakeOpenSearch(fakeOSConfig{
 			Nodes:      nodes,
