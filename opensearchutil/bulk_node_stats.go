@@ -82,11 +82,11 @@ type BulkTargetStats struct {
 	// NumRequests counts the buffers sent to the node (COUNTER, requests). Retries
 	// of a buffer are not counted again.
 	NumRequests uint64
-	// SojournNanos is the total time the node's buffers waited in the bulk client,
-	// from being sealed to being sent (COUNTER, nanoseconds). Divided by
+	// SojournDuration is the total time the node's buffers waited in the bulk
+	// client, from being sealed to being sent (COUNTER, as a time.Duration). Divided by
 	// NumRequests it is the mean time a full buffer queues here: the client side of
 	// the node's latency.
-	SojournNanos uint64
+	SojournDuration time.Duration
 
 	// RequestLimit is the most requests the node may have out at once, 0 for no
 	// limit (GAUGE, requests): two at the node for each of its WriteThreads, over
@@ -94,7 +94,8 @@ type BulkTargetStats struct {
 	RequestLimit uint64
 	// ServerShare is the share of a request's time it spends at the node, from the
 	// took of its responses (GAUGE, ratio). It is 1 when the wire costs nothing,
-	// and 0 until a response has said.
+	// no less than 1/16 however long the wire takes, and 0 until a response has
+	// said.
 	ServerShare float64
 	// WriteThreads is the size of the node's write thread pool as the node reports
 	// it, 0 until it does (GAUGE, threads).
@@ -174,7 +175,7 @@ func (ns *nodeState) loadStats() BulkTargetStats {
 		NumBlockedAdds:     ns.stats.blockedAdds.Load(),
 		BlockedAddDuration: time.Duration(ns.stats.blockedNanos.Load()), //nolint:gosec // a duration fits int64
 		NumRequests:        ns.stats.requests.Load(),
-		SojournNanos:       ns.stats.sojournNanos.Load(),
+		SojournDuration:    time.Duration(ns.stats.sojournNanos.Load()), //nolint:gosec // a duration fits int64
 		RequestLimit:       nonNegative(ns.stats.requestLimit.Load()),
 		ServerShare:        math.Float64frombits(ns.stats.serverShare.Load()),
 		WriteThreads:       nonNegative(ns.stats.writeThreads.Load()),

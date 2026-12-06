@@ -499,7 +499,7 @@ func TestNodeReqLimitAllowsForTimeOnTheWire(t *testing.T) {
 		{name: "nothing on the wire", threads: 6, took: 10 * time.Millisecond, total: 10 * time.Millisecond, want: 12},
 		{name: "as long on the wire as at the node", threads: 6, took: 10 * time.Millisecond, total: 20 * time.Millisecond, want: 24},
 		{name: "a quarter of the time at the node", threads: 6, took: 5 * time.Millisecond, total: 20 * time.Millisecond, want: 48},
-		{name: "a took rounded down to nothing", threads: 6, took: 0, total: 20 * time.Millisecond, want: 12 * 16},
+		{name: "a took rounded down to nothing", threads: 6, took: 0, total: 20 * time.Millisecond, want: int(12 / minServerShare)},
 	}
 
 	for _, tt := range tests {

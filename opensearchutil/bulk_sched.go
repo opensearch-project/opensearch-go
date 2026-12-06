@@ -186,10 +186,9 @@ type nodeState struct {
 	flightBytes      int64
 	// serverShare is the smoothed share of a request's time that it spends at the
 	// node, from the took of its responses: 1 when the wire costs nothing, and less
-	// the longer requests spend on it. See nodeReqLimit.
+	// the longer requests spend on it, and no less than minServerShare; 0 until a
+	// response has given it a value. See nodeReqLimit.
 	serverShare float64
-	// shareKnown is set once a response has given serverShare a value.
-	shareKnown bool
 	// bufferFrac and slowdown are smoothed readings of the node for the statistics:
 	// the size of its shards' buffers as a fraction of the most they get, and how much
 	// longer than expected the node takes for its requests. Guarded by the
@@ -780,15 +779,15 @@ func (ns *nodeState) nodeReqLimit() int {
 		return 0
 	}
 	atNode := float64(nodeReqsPerWriteThread * threads)
-	if !ns.shareKnown {
+	if ns.serverShare <= 0 {
 		return int(atNode)
 	}
 
-	return int(math.Ceil(atNode / math.Max(ns.serverShare, minServerShare)))
+	return int(math.Ceil(atNode / ns.serverShare))
 }
 
 // minServerShare is the smallest share of a request's time at the node that
-// nodeReqLimit reads, so that a took the node rounds down to 0, or a link far
+// learnServerShare records, so that a took the node rounds down to 0, or a link far
 // slower than the node, does not take the limit off altogether: the limit is at
 // most 1/minServerShare times what it is with nothing on the wire.
 const minServerShare = 1.0 / 16
@@ -801,25 +800,32 @@ const minServerShare = 1.0 / 16
 func (ns *nodeState) feedHold(b *buffer, result flushResult) {
 	switch {
 	case result.rejected:
-		if ns.hold.rejected(ns.held.Load(), ns.flightBytes) {
+		if ns.hold.rejected(ns.holdLoad()) {
 			ns.stats.holdReductions[HoldReductionRejected].Add(1)
 		}
 	case result.hasValidLatency():
-		if ns.hold.ack(b.bytes, result.latency, b.queued, ns.held.Load(), ns.flightBytes) {
+		if ns.hold.ack(b.bytes, result.latency, b.queued, ns.holdLoad()) {
 			ns.stats.holdReductions[HoldReductionSojourn].Add(1)
 		}
 	}
 }
 
+// holdLoad returns what the bulk client holds for the node now. It must be called
+// with the scheduler's lock held.
+func (ns *nodeState) holdLoad() holdLoad {
+	return holdLoad{held: ns.held.Load(), flight: ns.flightBytes}
+}
+
 // learnServerShare folds the share of the flush's time that it spent at the node
-// into serverShare. A flush with no took to read leaves it as it was.
+// into serverShare, floored at minServerShare. A flush with no took to read leaves
+// it as it was.
 func (ns *nodeState) learnServerShare(f flushResult) {
 	if f.tookLatency <= 0 {
 		return
 	}
-	share := math.Min(float64(f.took)/float64(f.tookLatency), 1)
-	if !ns.shareKnown {
-		ns.serverShare, ns.shareKnown = share, true
+	share := math.Max(minServerShare, math.Min(float64(f.took)/float64(f.tookLatency), 1))
+	if ns.serverShare <= 0 {
+		ns.serverShare = share
 
 		return
 	}

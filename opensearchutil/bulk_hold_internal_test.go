@@ -42,7 +42,7 @@ func TestHoldWindow(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(mss, maxCwnd)
-		require.False(t, w.ack(mss, rtt, rtt/2, 5_000, 5_000))
+		require.False(t, w.ack(mss, rtt, rtt/2, holdLoad{held: 5_000, flight: 5_000}))
 		require.Equal(t, maxCwnd, w.cwnd)
 	})
 
@@ -50,8 +50,8 @@ func TestHoldWindow(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(mss, maxCwnd)
-		w.ack(mss, rtt, 0, 0, 0)
-		require.True(t, w.ack(mss, rtt, 2*rtt, 5_000, 5_000))
+		w.ack(mss, rtt, 0, holdLoad{held: 0, flight: 0})
+		require.True(t, w.ack(mss, rtt, 2*rtt, holdLoad{held: 5_000, flight: 5_000}))
 		require.Equal(t, int64(2_500), w.cwnd)
 		require.False(t, w.admits(2_450, 100))
 		require.True(t, w.admits(2_400, 100))
@@ -61,23 +61,23 @@ func TestHoldWindow(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(mss, maxCwnd)
-		require.True(t, w.rejected(5_000, 1_000))
-		require.False(t, w.rejected(3_000, 1_000), "the requests out at the reduction were sent before it")
-		w.ack(1_000, rtt, 0, 3_000, 1_000)
-		require.True(t, w.rejected(3_000, 1_000), "a 429 to a request sent after it is a new one")
+		require.True(t, w.rejected(holdLoad{held: 5_000, flight: 1_000}))
+		require.False(t, w.rejected(holdLoad{held: 3_000, flight: 1_000}), "the requests out at the reduction were sent before it")
+		w.ack(1_000, rtt, 0, holdLoad{held: 3_000, flight: 1_000})
+		require.True(t, w.rejected(holdLoad{held: 3_000, flight: 1_000}), "a 429 to a request sent after it is a new one")
 	})
 
 	t.Run("a queue behind the requests out does not hold off the next reduction", func(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(mss, maxCwnd)
-		w.ack(mss, rtt, 0, 0, 0)
-		require.True(t, w.ack(mss, rtt, 2*rtt, 8_000, 400))
+		w.ack(mss, rtt, 0, holdLoad{held: 0, flight: 0})
+		require.True(t, w.ack(mss, rtt, 2*rtt, holdLoad{held: 8_000, flight: 400}))
 		require.Equal(t, int64(4_000), w.cwnd)
 		for range 3 {
-			require.False(t, w.ack(mss, rtt, 2*rtt, 7_000, 400), "within a round trip of the reduction")
+			require.False(t, w.ack(mss, rtt, 2*rtt, holdLoad{held: 7_000, flight: 400}), "within a round trip of the reduction")
 		}
-		require.True(t, w.ack(mss, rtt, 2*rtt, 6_000, 400), "a round trip after it, though 8000 bytes were held")
+		require.True(t, w.ack(mss, rtt, 2*rtt, holdLoad{held: 6_000, flight: 400}), "a round trip after it, though 8000 bytes were held")
 		require.Equal(t, int64(2_000), w.cwnd)
 	})
 
@@ -85,7 +85,7 @@ func TestHoldWindow(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(mss, maxCwnd)
-		require.True(t, w.rejected(100, 100))
+		require.True(t, w.rejected(holdLoad{held: 100, flight: 100}))
 		require.Equal(t, 2*mss, w.cwnd)
 	})
 
@@ -105,7 +105,7 @@ func TestHoldWindow(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(mss, maxCwnd)
-		w.rejected(800, 800)
+		w.rejected(holdLoad{held: 800, flight: 800})
 		w.start(1_000)
 		require.Equal(t, int64(400), w.cwnd)
 	})
@@ -124,13 +124,13 @@ func TestHoldWindow(t *testing.T) {
 		w := newHoldWindow(mss, maxCwnd)
 		w.start(1_000)
 		for acked := int64(0); acked < 1_000; acked += mss {
-			w.ack(mss, rtt, 0, 1_000, 1_000)
+			w.ack(mss, rtt, 0, holdLoad{held: 1_000, flight: 1_000})
 		}
 		require.Equal(t, int64(2_000), w.cwnd, "a window's worth accepted doubles it")
-		require.True(t, w.ack(mss, rtt, 2*rtt, 2_000, 1_000))
+		require.True(t, w.ack(mss, rtt, 2*rtt, holdLoad{held: 2_000, flight: 1_000}))
 		require.Equal(t, int64(1_000), w.cwnd)
 		require.Equal(t, int64(1_000), w.ssthresh, "the reduction ends slow start")
-		w.ack(mss, rtt, 0, 1_000, 1_000)
+		w.ack(mss, rtt, 0, holdLoad{held: 1_000, flight: 1_000})
 		require.Equal(t, int64(1_000), w.cwnd, "past ssthresh, growth is by mss a window")
 	})
 
@@ -139,7 +139,7 @@ func TestHoldWindow(t *testing.T) {
 
 		w := newHoldWindow(mss, maxCwnd)
 		w.start(maxCwnd - mss)
-		w.ack(10*mss, rtt, 0, 0, 0)
+		w.ack(10*mss, rtt, 0, holdLoad{held: 0, flight: 0})
 		require.Equal(t, maxCwnd, w.cwnd)
 	})
 
@@ -147,10 +147,10 @@ func TestHoldWindow(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(mss, maxCwnd)
-		w.rejected(2_000, 2_000)
+		w.rejected(holdLoad{held: 2_000, flight: 2_000})
 		before := w.cwnd
 		for acked := int64(0); acked < before; acked += mss {
-			w.ack(mss, rtt, 0, before, before)
+			w.ack(mss, rtt, 0, holdLoad{held: before, flight: before})
 		}
 		require.Equal(t, before+mss, w.cwnd)
 	})
@@ -159,8 +159,8 @@ func TestHoldWindow(t *testing.T) {
 		t.Parallel()
 
 		w := newHoldWindow(maxCwnd, maxCwnd)
-		require.False(t, w.rejected(5_000, 5_000))
-		require.False(t, w.ack(mss, rtt, 10*rtt, 5_000, 5_000))
+		require.False(t, w.rejected(holdLoad{held: 5_000, flight: 5_000}))
+		require.False(t, w.ack(mss, rtt, 10*rtt, holdLoad{held: 5_000, flight: 5_000}))
 		require.Equal(t, maxCwnd, w.cwnd)
 	})
 }

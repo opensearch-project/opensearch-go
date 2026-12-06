@@ -79,6 +79,15 @@ type holdWindow struct {
 	srtt time.Duration
 }
 
+// holdLoad is what the bulk client holds for a node when a request to it ends.
+type holdLoad struct {
+	// held is every byte held for the node: its open buffers, the sealed buffers
+	// waiting to be sent, and the requests out to it.
+	held int64
+	// flight is the part of held out to the node.
+	flight int64
+}
+
 // newHoldWindow returns a window that starts at maxCwnd and is kept between two of
 // mss and maxCwnd.
 func newHoldWindow(mss, maxCwnd int64) *holdWindow {
@@ -114,9 +123,9 @@ func (w *holdWindow) admits(held, n int64) bool {
 }
 
 // ack records that the node accepted a request of n bytes that took rtt, after it
-// waited sojourn in the bulk client, while held bytes were held for the node and
-// flight of them were out to it. It reports whether the window was reduced.
-func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held, flight int64) bool {
+// waited sojourn in the bulk client, while load was held for the node. It reports
+// whether the window was reduced.
+func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, load holdLoad) bool {
 	if rtt > 0 {
 		if w.srtt == 0 {
 			w.srtt = rtt
@@ -130,7 +139,7 @@ func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held, flight int64
 	if w.fixed() {
 		return false
 	}
-	if w.srtt > 0 && sojourn > w.srtt && w.reduce(held, flight) {
+	if w.srtt > 0 && sojourn > w.srtt && w.reduce(load) {
 		return true
 	}
 
@@ -148,26 +157,25 @@ func (w *holdWindow) ack(n int64, rtt, sojourn time.Duration, held, flight int64
 	return false
 }
 
-// rejected records that the node answered a request with a 429 while held bytes
-// were held for it and flight of them were out to it, and reports whether the
-// window was reduced.
-func (w *holdWindow) rejected(held, flight int64) bool {
-	return w.reduce(held, flight)
+// rejected records that the node answered a request with a 429 while load was
+// held for it, and reports whether the window was reduced.
+func (w *holdWindow) rejected(load holdLoad) bool {
+	return w.reduce(load)
 }
 
 // reduce sets the window to half of what is held, and no lower than minCwnd,
 // unless the node has not yet accepted what was out to it when it was last
 // reduced. A fixed window never changes.
-func (w *holdWindow) reduce(held, flight int64) bool {
+func (w *holdWindow) reduce(load holdLoad) bool {
 	if w.fixed() || w.acked < w.recover {
 		return false
 	}
 
-	w.cwnd = max(w.minCwnd, min(held, w.cwnd)/2)
+	w.cwnd = max(w.minCwnd, min(load.held, w.cwnd)/2)
 	w.ssthresh = w.cwnd
 	w.started = true
 	w.bytesAcked = 0
-	w.recover = w.acked + flight
+	w.recover = w.acked + load.flight
 
 	return true
 }

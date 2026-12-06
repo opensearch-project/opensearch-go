@@ -92,7 +92,7 @@ func TestBulkIndexerHoldsBackOnlyTheSlowNode(t *testing.T) {
 		for _, ts := range targets {
 			b := before[ts.Name]
 			reqs := max(ts.NumRequests-b.NumRequests, 1)
-			sojourn[ts.Name] = time.Duration((ts.SojournNanos - b.SojournNanos) / reqs) //nolint:gosec // a duration fits int64
+			sojourn[ts.Name] = (ts.SojournDuration - b.SojournDuration) / time.Duration(reqs) //nolint:gosec // a request count fits int64
 			t.Logf("%s: hold window %d KiB, held %d KiB, sojourn %s", ts.Name, ts.HoldWindow>>10, ts.HeldBytes>>10, sojourn[ts.Name])
 		}
 		for _, fast := range []string{"n1", "n2"} {

@@ -472,13 +472,14 @@ type BulkIndexerStats struct {
 	// NodeBlockedAddDuration is the total time the Add calls in NumNodeBlockedAdds
 	// waited (COUNTER, as a time.Duration). It is a part of BlockedAddDuration.
 	NodeBlockedAddDuration time.Duration
-	// SojournNanos is the total time sealed buffers waited in the bulk client, from
-	// being sealed to being sent (COUNTER, nanoseconds). Divided by NumRequests it
+	// SojournDuration is the total time sealed buffers waited in the bulk client,
+	// from being sealed to being sent (COUNTER, as a time.Duration). Divided by
+	// NumRequests it
 	// is near the mean time a full buffer queues here before it is sent: the
 	// client's share of an item's latency, which the cluster does not see.
 	// For the spread of the waits, rather than their mean, read
 	// BulkRequestEvent.Queued from an Observer.
-	SojournNanos uint64
+	SojournDuration time.Duration
 
 	// NumRetries counts the items sent again after an error, indexed by the
 	// ErrorKind of the error that caused it (COUNTER, items). An item retried twice
@@ -1854,7 +1855,7 @@ func (bi *bulkClient) loadStats(dst *BulkIndexerStats) {
 
 		NumNodeBlockedAdds:     bi.stats.nodeBlockedAdds.Load(),
 		NodeBlockedAddDuration: time.Duration(bi.stats.nodeBlockedNanos.Load()), //nolint:gosec // a duration fits int64
-		SojournNanos:           bi.stats.sojournNanos.Load(),
+		SojournDuration:        time.Duration(bi.stats.sojournNanos.Load()),     //nolint:gosec // a duration fits int64
 
 		MaxMemoryBytes: nonNegative(bi.config.MaxMemoryBytes),
 		NumRejections:  bi.stats.numRejections.Load(),

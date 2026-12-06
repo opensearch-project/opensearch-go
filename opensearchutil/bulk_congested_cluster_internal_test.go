@@ -11,7 +11,6 @@ package opensearchutil
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -490,7 +489,7 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 		finalTargets := bi.GetTargetStats(nil)
 		require.EqualValues(t, n, final.NumIndexed)
 
-		require.NotZero(t, stats.SojournNanos, "buffers report the time they queued")
+		require.NotZero(t, stats.SojournDuration, "buffers report the time they queued")
 		var queued time.Duration
 		events.mu.Lock()
 		for _, e := range events.requests {
@@ -500,7 +499,7 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 			queued += e.Queued
 		}
 		events.mu.Unlock()
-		require.EqualValues(t, final.SojournNanos, queued, "each request event carries its buffer's share of SojournNanos")
+		require.Equal(t, final.SojournDuration, queued, "each request event carries its buffer's share of SojournDuration")
 		require.NotZero(t, stats.NumNodeBlockedAdds, "Add waited for a node, not only for MaxMemoryBytes")
 		// GetStats loads each counter on its own, so the part and the whole are
 		// compared once nothing moves them.
@@ -516,14 +515,14 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 			require.InDelta(t, 1, ts.ServerShare, 0.5, "%q: no time on the wire", ts.Name)
 			require.GreaterOrEqual(t, ts.RequestLimit, uint64(nodeReqsPerWriteThread*threads), ts.Name)
 			require.NotZero(t, ts.WindowBytes, ts.Name)
-			require.NotZero(t, ts.SojournNanos, ts.Name)
+			require.NotZero(t, ts.SojournDuration, ts.Name)
 			require.NotZero(t, ts.NumRequests, ts.Name)
 			reductions += ts.HoldReductions[HoldReductionSojourn]
 			t.Logf("%s: held %d KiB of %d KiB, reductions %v, request limit %d (threads %d, share %.2f), window %d KiB, "+
 				"blocked adds %d for %s, sojourn mean %s",
 				ts.Name, ts.HeldBytes>>10, ts.HoldWindow>>10, ts.HoldReductions, ts.RequestLimit, ts.WriteThreads,
 				ts.ServerShare, ts.WindowBytes>>10, ts.NumBlockedAdds, ts.BlockedAddDuration.Round(time.Millisecond),
-				nanos(ts.SojournNanos/max(ts.NumRequests, 1)).Round(time.Microsecond))
+				(ts.SojournDuration / time.Duration(max(ts.NumRequests, 1))).Round(time.Microsecond)) //nolint:gosec // a request count fits int64
 		}
 		require.NotZero(t, reductions, "buffers that queued longer than a request takes are counted by cause")
 
@@ -533,9 +532,4 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 		}
 		require.Equal(t, final.NumNodeBlockedAdds, nodeBlocked, "the nodes' waits add up to the job's")
 	})
-}
-
-// nanos is n nanoseconds as a time.Duration, saturating at the longest one.
-func nanos(n uint64) time.Duration {
-	return time.Duration(min(n, math.MaxInt64))
 }
