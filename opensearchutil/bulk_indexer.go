@@ -239,14 +239,10 @@ type BulkIndexerConfig struct {
 	// callbacks on one goroutine at a time.
 	//
 	// Nothing ties requests to the local CPUs: a request out waits on the network and
-	// the cluster, not on a CPU here. A node is held to two requests at the node for
-	// each thread of its write pool, as the node reports the pool's size, which its
-	// threads work through without queueing more, and to more out when requests spend
-	// time on the wire, as the took of its responses tells; a shard has one request out at a time, its
-	// buffer is sized from how fast the shard is served, a 429 from a node shrinks the
-	// bytes the bulk client may have out to it (see Sizing), and MaxMemoryBytes
-	// bounds what is out to every node together. Set NumWorkers to protect something
-	// local, such as a limit on open files or a proxy in the path.
+	// the cluster, not on a CPU here. Each node has a request limit of its own, from
+	// the size of its write thread pool; see "The node request limit" in the bulk
+	// indexer guide. Set NumWorkers to protect something local, such as a limit on
+	// open files or a proxy in the path.
 	NumWorkers int
 
 	// FlushBytes is the largest buffer the bulk client keeps for a shard, and so the
@@ -371,12 +367,10 @@ type BulkIndexerConfig struct {
 	// stalled cluster therefore slows the caller down instead of growing the
 	// bulk client's memory. An item larger than the whole limit is let through alone.
 	//
-	// MaxMemoryBytes is the ceiling, not where the bulk client runs: within it, each
-	// node has a hold window on what is held for it, which a 429 from the node, or a
-	// buffer that waited in the bulk client longer than a request to the node takes,
-	// halves, and which grows back as the node accepts requests. An Add for a node
-	// that holds its window waits for the node to drain, so a document waits behind
-	// its node's queue, not behind all the memory the limit allows. See
+	// MaxMemoryBytes is the ceiling, not where the bulk client runs: within it, an
+	// Add for a node waits for the node's hold window, so a document waits behind its
+	// node's queue and not behind all the memory the limit allows. See "The
+	// hold-window controller" in the bulk indexer guide, and
 	// BulkTargetStats.HoldWindow.
 	//
 	// The limit is shared among shards. While other shards are waiting for room, a

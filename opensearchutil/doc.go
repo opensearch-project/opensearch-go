@@ -65,26 +65,14 @@ then grows back slowly. A buffer that would take a node past its window waits fo
 to be answered. [BulkSizing] turns either controller off, [ShardFixed] for the shard buffers and
 [TargetFixed] for the node windows, and sets the PID gains.
 
-A node is held to two requests at the node for each thread of its write pool, as the node reports
-the pool's size: one at work on each thread and one waiting behind it. More would only wait in the
-node's queue, and be refused with a 429 once it filled. Requests in flight also spend time on the
-wire, so the limit on requests in flight is that over the share of a request's time spent at the
-node, which the took of the node's responses tells. A node that has not reported its pool's size is
-not limited this way. NumWorkers, when set, caps the requests in flight to every node
-together, and leaves one of them to the other nodes when there are several. The write thread pool
-window that the transport tracks for each node, which moves once per statistics poll, is a signal,
-not a limit: it chooses the node for documents that belong to no shard.
+A node is held to a number of requests in flight from the size of its write thread pool; see The
+node request limit in the guide, linked below. NumWorkers, when set, caps the requests in flight to
+every node together.
 
 MaxMemoryBytes bounds what the bulk client holds for every node together, for the process's sake.
-Within it, each node has a hold window: a congestion window, in TCP's terms, on the bytes held for
-the node, in its open buffers, its queued buffers and its requests out. An Add for a node that holds
-its window waits for the node to drain, so the documents taken for a node follow how fast it
-drains them, and a document waits for its node's short queue, not for all of MaxMemoryBytes to
-drain. The window starts at MaxMemoryBytes until the node reports its write thread pool, then at two
-full buffers for each request the node may have out, and doubles each round trip until it is halved
-by a 429, or by a buffer that waited in the bulk client longer than a request to the node takes;
-after that it grows back by a buffer for each window's worth of bytes the node accepts. A shard
-with no buffer waiting to be sent is not held to it. [TargetFixed] keeps it at MaxMemoryBytes.
+Within it, each node has a hold window on the bytes held for it, so a document waits for its node's
+short queue and not for all of MaxMemoryBytes to drain; see The hold-window controller in the
+guide. [TargetFixed] keeps it at MaxMemoryBytes.
 
 An operator can override those settings without a code change, through environment variables read
 when the bulk client is built. A variable that is set and valid wins over the code:
