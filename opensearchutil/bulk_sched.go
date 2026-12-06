@@ -1033,9 +1033,7 @@ func (s *scheduler) dispatch(b *buffer) {
 	sojourn := uint64(max(b.queued, 0))
 	ns.stats.requests.Add(1)
 	ns.stats.sojournNanos.Add(sojourn)
-	storeMax(&ns.stats.maxSojournNanos, sojourn)
 	s.bi.stats.sojournNanos.Add(sojourn)
-	storeMax(&s.bi.stats.maxSojournNanos, sojourn)
 	b.dest = ns.node
 	s.bi.flushingBytes.Add(b.held)
 	s.bi.stats.inFlightRequests.Add(1)

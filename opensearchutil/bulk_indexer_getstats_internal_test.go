@@ -28,7 +28,7 @@ func withoutLoad(s BulkIndexerStats) BulkIndexerStats {
 	s.ItemBytes, s.MaxItemBytes, s.RequestBytes = 0, 0, 0
 	s.ItemLatencyNanos, s.MaxItemLatencyNanos = 0, 0
 	s.RequestDurationNanos, s.MaxRequestDurationNanos = 0, 0
-	s.SojournNanos, s.MaxSojournNanos = 0, 0
+	s.SojournNanos = 0
 
 	return s
 }

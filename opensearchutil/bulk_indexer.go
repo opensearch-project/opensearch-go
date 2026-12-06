@@ -482,10 +482,9 @@ type BulkIndexerStats struct {
 	// being sealed to being sent (COUNTER, nanoseconds). Divided by NumRequests it
 	// is near the mean time a full buffer queues here before it is sent: the
 	// client's share of an item's latency, which the cluster does not see.
+	// For the spread of the waits, rather than their mean, read
+	// BulkRequestEvent.Queued from an Observer.
 	SojournNanos uint64
-	// MaxSojournNanos is the longest a sealed buffer waited in the bulk client
-	// before it was sent (nanoseconds, never decreases).
-	MaxSojournNanos uint64
 
 	// NumRetries counts the items sent again after an error, indexed by the
 	// ErrorKind of the error that caused it (COUNTER, items). An item retried twice
@@ -918,8 +917,6 @@ type bulkIndexerStats struct {
 	// sojournNanos totals the time sealed buffers waited in the bulk client before
 	// they were sent.
 	sojournNanos atomic.Uint64
-	// maxSojournNanos is the longest a sealed buffer waited before it was sent.
-	maxSojournNanos atomic.Uint64
 	// nodeBlockedAdds counts the Adds that waited for a node's hold window. They
 	// are also in the budget's blocked count.
 	nodeBlockedAdds atomic.Uint64
@@ -1856,7 +1853,6 @@ func (bi *bulkClient) loadStats(dst *BulkIndexerStats) {
 		NumNodeBlockedAdds:     bi.stats.nodeBlockedAdds.Load(),
 		NodeBlockedAddDuration: time.Duration(bi.stats.nodeBlockedNanos.Load()), //nolint:gosec // a duration fits int64
 		SojournNanos:           bi.stats.sojournNanos.Load(),
-		MaxSojournNanos:        bi.stats.maxSojournNanos.Load(),
 
 		MaxMemoryBytes: uint64(max(bi.config.MaxMemoryBytes, 0)),
 		NumRejections:  bi.stats.numRejections.Load(),
@@ -2018,6 +2014,9 @@ type worker struct {
 	// tookBusy totals the latency, as the bulk client saw it, of the requests
 	// counted in took. What took leaves out of it is time on the wire.
 	tookBusy time.Duration
+	// queued is how long the buffer waited in the bulk client before its first
+	// attempt was sent; see BulkRequestEvent.Queued.
+	queued time.Duration
 }
 
 // observeResponse records what the response to a bulk request says about the
@@ -2046,6 +2045,7 @@ func (w *worker) sendBuffer(b *buffer) {
 	// and again.
 	w.items = slices.Grow(w.items[:0], len(b.items))
 	w.node = b.dest
+	w.queued = b.queued
 	w.throttled, w.failed, w.served, w.tooLarge = false, false, false, 0
 	w.sent, w.busy = 0, 0
 	w.took, w.tookBusy = 0, 0
@@ -2619,6 +2619,9 @@ func (w *worker) send(ctx context.Context, attempt int) (retryBatch, error) {
 			Bytes:      size,
 			Duration:   elapsed,
 			StatusCode: batchStatus(blk),
+		}
+		if attempt == 1 {
+			ev.Queued = w.queued
 		}
 		// A *PartialBulkError means the cluster answered, so the request did not fail.
 		_, isPartial := errors.AsType[*opensearchapi.PartialBulkError](err)

@@ -460,7 +460,10 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 	})
 	client := cluster.client(t, 50*time.Millisecond)
 
-	bi, err := NewBulkIndexer(BulkIndexerConfig{Client: client, FlushBytes: 256 << 10, FlushInterval: time.Second})
+	events := &eventLog{}
+	bi, err := NewBulkIndexer(BulkIndexerConfig{
+		Client: client, FlushBytes: 256 << 10, FlushInterval: time.Second, Observer: events,
+	})
 	require.NoError(t, err)
 	added := steadyLoad(t, bi, &latencies{}, 1024)
 	time.Sleep(2 * time.Second)
@@ -469,10 +472,20 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 	targets := bi.GetTargetStats(nil)
 	n := added()
 	require.NoError(t, bi.Close(t.Context()))
-	require.EqualValues(t, n, bi.Stats().NumIndexed)
+	final := bi.Stats()
+	require.EqualValues(t, n, final.NumIndexed)
 
 	require.NotZero(t, stats.SojournNanos, "buffers report the time they queued")
-	require.GreaterOrEqual(t, stats.SojournNanos, stats.MaxSojournNanos)
+	var queued time.Duration
+	events.mu.Lock()
+	for _, e := range events.requests {
+		if e.Attempt > 1 {
+			require.Zero(t, e.Queued, "a retry does not count its buffer's wait again")
+		}
+		queued += e.Queued
+	}
+	events.mu.Unlock()
+	require.EqualValues(t, final.SojournNanos, queued, "each request event carries its buffer's share of SojournNanos")
 	require.NotZero(t, stats.NumNodeBlockedAdds, "Add waited for a node, not only for MaxMemoryBytes")
 	require.LessOrEqual(t, stats.NumNodeBlockedAdds, stats.NumBlockedAdds)
 	require.LessOrEqual(t, stats.NodeBlockedAddDuration, stats.BlockedAddDuration)
@@ -491,11 +504,10 @@ func TestBulkIndexerReportsItsQueuesAndWindows(t *testing.T) {
 		require.NotZero(t, ts.NumRequests, ts.Name)
 		nodeBlocked += ts.NumBlockedAdds
 		t.Logf("%s: held %d KiB of %d KiB, reductions %v, request limit %d (threads %d, share %.2f), window %d KiB, "+
-			"blocked adds %d for %s, sojourn mean %s max %s",
+			"blocked adds %d for %s, sojourn mean %s",
 			ts.Name, ts.HeldBytes>>10, ts.HoldWindow>>10, ts.HoldReductions, ts.RequestLimit, ts.WriteThreads,
 			ts.ServerShare, ts.WindowBytes>>10, ts.NumBlockedAdds, ts.BlockedAddDuration.Round(time.Millisecond),
-			nanos(ts.SojournNanos/max(ts.NumRequests, 1)).Round(time.Microsecond),
-			nanos(ts.MaxSojournNanos).Round(time.Microsecond))
+			nanos(ts.SojournNanos/max(ts.NumRequests, 1)).Round(time.Microsecond))
 	}
 	require.Equal(t, stats.NumNodeBlockedAdds, nodeBlocked, "the nodes' waits add up to the job's")
 }

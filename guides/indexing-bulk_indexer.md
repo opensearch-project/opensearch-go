@@ -563,7 +563,7 @@ indexer, err := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
 | Utilization                       | `InFlightRequests`, `InFlightBytes`, `BufferedBytes`, `Utilization()`                         |
 | Saturation                        | `QueuedBuffers`, `BlockedShards`, `RetryBackoffItems`, `NumBlockedAdds`, `BlockedAddDuration` |
 | Waits for a node, not for memory  | `NumNodeBlockedAdds`, `NodeBlockedAddDuration`, a part of the two above                       |
-| Mean and maximum time queued here | `SojournNanos / NumRequests`, `MaxSojournNanos`                                               |
+| Mean time queued here             | `SojournNanos / NumRequests`; for the spread, `BulkRequestEvent.Queued`                       |
 
 Item latency runs from `Add` to the item's outcome, across every attempt. It includes the time spent in a buffer and in the queue, so it exceeds request duration; the difference is queueing delay. `BlockedShards` counts the shards that have a request in flight and more documents waiting behind it. `RetryBackoffItems` counts the items waiting out a retry policy's delay; their buffer keeps its shard's request slot while they wait. `GetStats` loads each value separately, so the values are not a snapshot of one instant.
 
@@ -576,7 +576,7 @@ Sojourn is the time a sealed buffer waited in the bulk client before it was sent
 | Load                       | `InFlightRequests`, `InFlightBytes`, `QueuedBuffers`, `HeldBytes`, `NumRequests`, `NumRejections`                         |
 | Hold window                | `HoldWindow` against `HeldBytes`; `HoldReductions[HoldReductionRejected]` and `[HoldReductionSojourn]`, why it was halved |
 | Waits for the node         | `NumBlockedAdds`, `BlockedAddDuration`                                                                                    |
-| Time queued for the node   | `SojournNanos / NumRequests`, `MaxSojournNanos`                                                                           |
+| Time queued for the node   | `SojournNanos / NumRequests`                                                                                              |
 | Node request limit         | `RequestLimit` against `InFlightRequests`, from `WriteThreads` and `ServerShare`                                          |
 | Node window                | `WindowBytes` against `InFlightBytes`, and `Window` as a fraction of its ceiling                                          |
 | Shard buffers and slowness | `BufferSize`, `Slowdown`                                                                                                  |

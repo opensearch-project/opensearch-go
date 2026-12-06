@@ -88,9 +88,6 @@ type BulkTargetStats struct {
 	// NumRequests it is the mean time a full buffer queues here: the client side of
 	// the node's latency.
 	SojournNanos uint64
-	// MaxSojournNanos is the longest one of the node's buffers waited in the bulk
-	// client before it was sent (nanoseconds, never decreases).
-	MaxSojournNanos uint64
 
 	// RequestLimit is the most requests the node may have out at once, 0 for no
 	// limit (GAUGE, requests): two at the node for each of its WriteThreads, over
@@ -130,17 +127,16 @@ type nodeAtomicStats struct {
 	rejections                    atomic.Uint64
 	window, bufferSize, slowdown  atomic.Uint64
 
-	holdWindow      atomic.Int64
-	holdReductions  [numHoldReductions]atomic.Uint64
-	windowBytes     atomic.Int64
-	requestLimit    atomic.Int64
-	writeThreads    atomic.Int64
-	serverShare     atomic.Uint64
-	blockedAdds     atomic.Uint64
-	blockedNanos    atomic.Uint64
-	requests        atomic.Uint64
-	sojournNanos    atomic.Uint64
-	maxSojournNanos atomic.Uint64
+	holdWindow     atomic.Int64
+	holdReductions [numHoldReductions]atomic.Uint64
+	windowBytes    atomic.Int64
+	requestLimit   atomic.Int64
+	writeThreads   atomic.Int64
+	serverShare    atomic.Uint64
+	blockedAdds    atomic.Uint64
+	blockedNanos   atomic.Uint64
+	requests       atomic.Uint64
+	sojournNanos   atomic.Uint64
 }
 
 // storeStats copies the node's fields into its atomic statistics. It must be
@@ -180,7 +176,6 @@ func (ns *nodeState) loadStats() BulkTargetStats {
 		BlockedAddDuration: time.Duration(ns.stats.blockedNanos.Load()), //nolint:gosec // a duration fits int64
 		NumRequests:        ns.stats.requests.Load(),
 		SojournNanos:       ns.stats.sojournNanos.Load(),
-		MaxSojournNanos:    ns.stats.maxSojournNanos.Load(),
 		RequestLimit:       uint64(max(ns.stats.requestLimit.Load(), 0)),
 		ServerShare:        math.Float64frombits(ns.stats.serverShare.Load()),
 		WriteThreads:       uint64(max(ns.stats.writeThreads.Load(), 0)),
