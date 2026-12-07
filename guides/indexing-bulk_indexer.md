@@ -40,29 +40,31 @@ A bulk client created for each job throws away what it learned about the nodes, 
 | **Item** | One action (`index`, `create`, `update`, `delete`) on one document, with its callbacks and optional `Metadata`. Exactly one of its callbacks runs, once: `OnSuccess` or `OnError`. |
 | **Job** | Not a type: the items added between two calls to `Flush`. `Flush` marks where a job ends. |
 | **Shard buffer** | The items bound for one shard, collected until the buffer is sent as one bulk request. |
-| **Governor** | A limit that holds work back. The bulk client has five, listed below. Each one that adapts is driven by a single signal. |
+| **Governor** | A limit that holds work back. The bulk client has seven, listed below. Each one that adapts is driven by a single signal. |
 | **Signal** | Something the bulk client observes about the cluster: a 429, how long a request took, the state of a node's write pool. A signal can drive a governor or inform a choice, such as which node to use, but on its own it holds nothing back. |
 | **Node window** | The governor on how many bytes may be in flight to a node at once. A 429 halves it, and it grows back slowly while the node accepts writes. |
 | **Controllers** | The logic behind the two governors that adapt. The _shard-buffer controller_ sizes a shard's buffer from the shard's write latency (a PID controller, or a fixed size). The _node-window controller_ shrinks the node window on a 429 and grows it back (AIMD), or holds it fixed. Either can be turned off. See [Sizing batches](#sizing-batches). |
 | **Retry policy** | Optional. Decides, for each failed item, whether to send it again and after what delay. See [Retrying failed items](#retrying-failed-items). |
 
-The five governors, and the signal that drives each:
+The seven governors, and the signal that drives each:
 
-| Governor              | Holds back                                                               | Driven by                                                        |
-| --------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `MaxMemoryBytes`      | `Add`, once the bulk client holds this much                              | nothing: fixed                                                   |
-| One request per shard | a shard's next buffer, until its request is answered                     | nothing: fixed, to keep each shard's documents in order          |
-| Shard buffer size     | how much a shard collects before it is sent, up to `FlushBytes`          | the shard's write latency, compared with its node's other shards |
-| Node window           | bytes in flight to a node                                                | 429s from that node                                              |
-| Node request limit    | requests in flight to a node: `NumWorkers`, or `GOMAXPROCS` when it is 0 | nothing: fixed                                                   |
+| Governor                                      | Holds back                                                                                                    | Driven by                                                        |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `MaxMemoryBytes`                              | `Add`, once the bulk client holds this much                                                                   | nothing: fixed                                                   |
+| [Hold window](#the-hold-window-controller)    | `Add` for a node, once the bulk client holds this much for the node                                           | 429s from that node, and buffers queued longer than its requests |
+| One request per shard                         | a shard's next buffer, until its request is answered                                                          | nothing: fixed, to keep each shard's documents in order          |
+| Shard buffer size                             | how much a shard collects before it is sent, up to `FlushBytes`                                               | the shard's write latency, compared with its node's other shards |
+| [Node window](#the-node-window-controller)    | bytes in flight to a node                                                                                     | 429s from that node                                              |
+| [Node request limit](#the-node-request-limit) | requests in flight to a node: two at the node for each thread of its write pool                               | the pool's size, and the `took` of the node's responses          |
+| `NumWorkers`                                  | requests in flight to every node together, when set; one node never takes the last one while there are others | nothing: fixed                                                   |
 
-The node's write thread pool, as the transport tracks it, is a signal and governs nothing. The bulk client uses it to choose where documents that belong to no shard go, to start a shard's buffer small on an overloaded node, and to hold a node window's growth for a few requests when the node starts refusing writes.
+The window the transport tracks for a node's write thread pool is a signal and governs nothing. The bulk client uses it to choose where documents that belong to no shard go, to start a shard's buffer small on an overloaded node, and to hold a node window's growth for a few requests when the node starts refusing writes.
 
 The bulk client is organized as follows:
 
 ```
 BulkIndexer                     MaxMemoryBytes: Add waits once the indexer holds this much
-├── node A                      node window (bytes, cut by 429s) and node request limit (requests)
+├── node A                      hold window (bytes held), node window (bytes out), node request limit (requests out)
 │   ├── shard 0 buffer          buffer size (follows latency); one request in flight per shard
 │   └── shard 3 buffer
 ├── node B
@@ -335,13 +337,26 @@ One failure does change a buffer. A **413**, a request refused for being larger 
 
 The size of each step comes from a PID controller on the shard's normalized slowdown, with gains `Kp`, `Ki` and `Kd` (defaults `1`, `0.1` and `0.25`). [How the PID controller works](#how-the-pid-controller-works) explains it.
 
+#### The hold-window controller
+
+`MaxMemoryBytes` bounds what the bulk client holds for every node together, for the process's sake. It is not where the bulk client should run. Everything held past what is out to a node and what its shards are filling is a queue in the bulk client: it adds to every document's time from `Add` to its callback and nothing to throughput, as buffers larger than a network's bandwidth-delay product do (bufferbloat). With only `MaxMemoryBytes` to hold `Add` back, a client that writes faster than the cluster drains fills it, and each document then waits about `MaxMemoryBytes` over the client's write rate: three seconds for the default 512 MiB at 170 MiB/s, and minutes at a few MiB/s.
+
+Each node has a hold window, a congestion window in TCP's terms on the bytes the bulk client holds for it: its open buffers, its sealed buffers waiting to be sent, and its requests out. An `Add` for a node that holds its window waits for the node to drain, while `Add`s for other nodes go on, and it holds none of `MaxMemoryBytes` while it waits. A shard with no sealed buffer waiting is not held to the window, so each shard goes on filling a buffer while its request is out, whatever the others on its node hold.
+
+The window starts at `MaxMemoryBytes`, where it holds nothing back that `MaxMemoryBytes` would not, until the node reports the size of its write thread pool. It then starts over at two full buffers for each request the node may have out (see [The node request limit](#the-node-request-limit)): about what is out to the node and filling behind it once its write threads are busy, by Little's law. From there it is in slow start, as TCP is: it grows by every byte the node accepts, about doubling each round trip, so a node that drains faster reaches its operating point in a few round trips, and a slower one holds little before its window first comes down. It is halved, to half of what is held and never below two full buffers, by either of two congestion signals:
+
+- a 429 from the node, the analogue of a lost segment;
+- a sealed buffer whose sojourn in the bulk client, from being sealed to being sent, was longer than the smoothed time a request to the node takes, which says the queue here has grown past what keeps the requests out busy. It is the time a buffer spent queued that is read, as CoDel reads a packet's sojourn time, not the request's latency, so a node that is slow or far away keeps its window.
+
+As TCP's NewReno does, the window is not halved again until the node has accepted the requests that were out to it when it was last halved, about one round trip: they were sent before the reduction, so their answers say nothing about it. The queue behind them does not count, so a deep queue comes down in a few round trips rather than one halving each time it drains. After the first reduction it grows by one full buffer for each window's worth of bytes the node accepts. With `TargetFixed` it stays at `MaxMemoryBytes`. `GetTargetStats` reports each node's `HoldWindow` beside its `HeldBytes`.
+
 #### The node-window controller
 
 The node window is a number of bytes: the total size of the requests the bulk client has sent to a node that the node has not answered yet. A sealed buffer that would take the node past its window waits until requests complete and it fits. When nothing is in flight to the node, one buffer is sent whatever its size, so a node is never starved. A waiting buffer still counts against `MaxMemoryBytes`, which is what eventually makes `Add` wait.
 
-The node window limits bytes, not requests. The number of requests in flight to a node is a separate governor, the node request limit: `NumWorkers`, or `GOMAXPROCS` when `NumWorkers` is 0. `GOMAXPROCS` follows a container's CPU limit, where the machine's CPU count does not, provided the program's `go.mod` declares Go 1.25 or later (older programs can set `GODEBUG=containermaxprocs=1`).
+The node window limits bytes, not requests; [The node request limit](#the-node-request-limit) limits requests.
 
-The transport also tracks a window for each node's write thread pool. That one is a signal, not a governor. The transport uses it to rank nodes when it routes a request, and the bulk client uses it the same way, to choose the node for documents that belong to no shard. It would make a poor governor. It changes only when the transport polls node statistics, seconds apart. It never exceeds the pool's thread count, so it would leave the node's queue empty between requests. And it shrinks whenever every thread is busy with work queued, which is exactly how a node looks when it is taking bulk requests as fast as it can. Busy is not overloaded. A 429 is what says a node is overloaded, and a 429 is what shrinks the node window.
+The transport also tracks a window for each node's write thread pool. That one is a signal, not a governor; the node request limit is taken from the pool's configured size, not from this window. The transport uses it to rank nodes when it routes a request, and the bulk client uses it the same way, to choose the node for documents that belong to no shard. It would make a poor governor. It changes only when the transport polls node statistics, seconds apart. It never exceeds the pool's thread count, so it would leave the node's queue empty between requests. And it shrinks whenever every thread is busy with work queued, which is exactly how a node looks when it is taking bulk requests as fast as it can. Busy is not overloaded. A 429 is what says a node is overloaded, and a 429 is what shrinks the node window.
 
 The node window's only input is a 429: a response in which the node rejected the request, or any item in it.
 
@@ -353,6 +368,10 @@ The node window's only input is a 429: a response in which the node rejected the
 - **A request that fails with no response is not a 429**, and does not shrink the window.
 
 The result: a node that slows down without rejecting keeps its shards' buffer sizes and its window; a shard slower than the rest of its node gets smaller buffers; and a node that rejects has fewer bytes in flight, however fast it is.
+
+#### The node request limit
+
+The node request limit keeps two requests at a node for each thread of its write pool, as the node reports the pool's size: one at work on each thread and one waiting behind it, so that a thread that finishes finds its next request there. A request past that only waits in the node's queue, adding to the latency of every request behind it and nothing to throughput, and once the queue is full the node refuses it with a 429. A request in flight is not at the node all of its time, though: it is also on the wire, to the node and back. Each bulk response's `took` is the time the node spent on it, so `took` over the time the bulk client saw the request take is the share of its time at the node, and by Little's law the requests at the node are the requests in flight times that share. The limit on requests in flight is therefore the limit at the node over that share: on a link whose round trip is as long as the node's work it is four requests per thread, not two. Until a response has said, the limit is two per thread, and it is never more than 16 times that. A node that has not reported its pool's size has no request limit. The limit follows the node's threads, not the local CPU count, which says nothing about how many requests a node can take: a request in flight waits on the network and the node, not on a CPU here. `NumWorkers`, when set, caps the requests in flight to every node together. While there is more than one node, no node takes the last of them, so a node that stops answering does not stop the others, and when there are fewer than the queue could use, the nodes get them in turn, the node with the fewest out first. Set it to protect something local, such as a limit on open files or a proxy in the path.
 
 #### Starting a shard
 
@@ -419,7 +438,7 @@ The two controllers are independent, and either can be turned off on its own:
 | `Sizing.Shard`, or `OPENSEARCH_GO_BULK_SHARD` | `ShardPID` (`pid`): a shard's buffer follows how quickly the node serves its requests. `ShardFixed` (`fixed`): every buffer is `FlushBytes`, and the PID gains have no effect. | `ShardPID` |
 | `Sizing.Target`, or `OPENSEARCH_GO_BULK_TARGET` | `TargetAIMD` (`aimd`): a node's window is shrunk when the node answers with a 429, and grows back slowly. `TargetFixed` (`fixed`): the window stays where it started, at `TargetBytes` or `MaxMemoryBytes`, and a 429 does not shrink it. | `TargetAIMD` |
 
-The zero values, `ShardUnset` and `TargetUnset`, select the defaults. With both turned off, every buffer is sent at `FlushBytes` and the node window never changes. Either way, the governors that do not adapt still apply: no more than `NumWorkers` requests are in flight to a node, as described under [The node-window controller](#the-node-window-controller).
+The zero values, `ShardUnset` and `TargetUnset`, select the defaults. With both turned off, every buffer is sent at `FlushBytes` and the node window never changes. Either way, the governors that do not adapt still apply: one request per shard, the node request limit, `MaxMemoryBytes`, and `NumWorkers` when set, as described under [The node-window controller](#the-node-window-controller).
 
 A gain set to `0` through its environment variable turns that term off. In code, a `Sizing.PID` left at its zero value selects the default gains, so all three cannot be set to `0` in code; through the environment they can, and then no step changes the size. To keep shard buffers at a constant size, use `ShardFixed` instead.
 
@@ -547,10 +566,26 @@ indexer, err := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
 | Mean request size                 | `RequestBytes / NumRequests`                                                                  |
 | Utilization                       | `InFlightRequests`, `InFlightBytes`, `BufferedBytes`, `Utilization()`                         |
 | Saturation                        | `QueuedBuffers`, `BlockedShards`, `RetryBackoffItems`, `NumBlockedAdds`, `BlockedAddDuration` |
+| Waits for a node, not for memory  | `NumNodeBlockedAdds`, `NodeBlockedAddDuration`, a part of the two above                       |
+| Mean time queued here             | `SojournDuration / NumRequests`; for the spread, `BulkRequestEvent.Queued`                    |
 
 Item latency runs from `Add` to the item's outcome, across every attempt. It includes the time spent in a buffer and in the queue, so it exceeds request duration; the difference is queueing delay. `BlockedShards` counts the shards that have a request in flight and more documents waiting behind it. `RetryBackoffItems` counts the items waiting out a retry policy's delay; their buffer keeps its shard's request slot while they wait. `GetStats` loads each value separately, so the values are not a snapshot of one instant.
 
-`GetTargetStats` reports the same readings per node: requests and bytes in flight, queued buffers, held bytes, rejections, node window, buffer size and slowdown. Use it to find the node behind an outlier in `TargetWindow`, `BufferSize` or `Slowdown`. Pass back the slice it returned to avoid allocating:
+Sojourn is the time a sealed buffer waited in the bulk client before it was sent: the part of item latency the cluster never sees. With every node's hold window doing its job it stays near the time a request takes; one that keeps rising says the bulk client is taking documents faster than the cluster drains them.
+
+`GetTargetStats` reports the same readings per node, and the state of each of the node's controllers:
+
+| Reading                    | Fields                                                                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Load                       | `InFlightRequests`, `InFlightBytes`, `QueuedBuffers`, `HeldBytes`, `NumRequests`, `NumRejections`                         |
+| Hold window                | `HoldWindow` against `HeldBytes`; `HoldReductions[HoldReductionRejected]` and `[HoldReductionSojourn]`, why it was halved |
+| Waits for the node         | `NumBlockedAdds`, `BlockedAddDuration`                                                                                    |
+| Time queued for the node   | `SojournDuration / NumRequests`                                                                                           |
+| Node request limit         | `RequestLimit` against `InFlightRequests`, from `WriteThreads` and `ServerShare`                                          |
+| Node window                | `WindowBytes` against `InFlightBytes`, and `Window` as a fraction of its ceiling                                          |
+| Shard buffers and slowness | `BufferSize`, `Slowdown`                                                                                                  |
+
+A node whose `HeldBytes` sits at its `HoldWindow`, with `NumBlockedAdds` rising, is draining as fast as it can and the bulk client is keeping its queue short. A node with `InFlightRequests` at its `RequestLimit` has every write thread busy. Use the readings to find the node behind an outlier in `TargetWindow`, `BufferSize` or `Slowdown`. Pass back the slice it returned to avoid allocating:
 
 ```go
 var nodes []opensearchutil.BulkTargetStats
