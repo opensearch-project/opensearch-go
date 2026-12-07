@@ -44,8 +44,8 @@ const (
 	// resolved glob costs one match per index in the cycle's shard placement.
 	// One match costs ~14 ns, so the cap is ~14 ms of discovery-goroutine CPU
 	// per cycle: about 100 globs on a 10k-index cluster. Most clients send a
-	// handful of patterns and never reach it; patterns past it keep rendezvous
-	// routing until the next cycle.
+	// handful of patterns and never reach it; globs it cannot fit keep
+	// rendezvous routing until the next cycle.
 	defaultPatternMatchBudget = 1_000_000
 )
 
@@ -428,11 +428,13 @@ func (cache *indexCache) updateFromDiscovery(shardPlacement map[string]*indexSha
 }
 
 // resolvePatterns resolves the cache's pattern keys against shardPlacement,
-// busiest first (by request decay), until the next pattern would push the
-// cycle past patternMatchBudget glob matches. A pattern with a '*' costs one
-// match per index in shardPlacement; a comma list of exact names resolves by
-// direct lookup and costs none. Patterns left out keep rendezvous routing for
-// the cycle. Returns nil when pattern routing is off or nothing is to resolve.
+// busiest first (by request decay, then key), spending at most
+// patternMatchBudget glob matches per cycle. A pattern with a '*' costs one
+// match per index in shardPlacement and is skipped when it would exceed what
+// is left of the budget; a comma list of exact names resolves by direct lookup
+// and costs none, so it always resolves. Patterns left out keep rendezvous
+// routing for the cycle. Returns nil when pattern routing is off or nothing is
+// to resolve.
 func (cache *indexCache) resolvePatterns(m *sync.Map, shardPlacement map[string]*indexShardPlacement) map[string]map[string]*shardNodeInfo {
 	if shardPlacement == nil || !cache.features.patternRoutingEnabled() {
 		return nil
@@ -452,15 +454,19 @@ func (cache *indexCache) resolvePatterns(m *sync.Map, shardPlacement map[string]
 	if len(patterns) == 0 {
 		return nil
 	}
-	slices.SortFunc(patterns, func(a, b patternEntry) int { return cmp.Compare(b.decay, a.decay) })
+	// Break decay ties by key so the same patterns win the budget every cycle.
+	slices.SortFunc(patterns, func(a, b patternEntry) int {
+		return cmp.Or(cmp.Compare(b.decay, a.decay), cmp.Compare(a.key, b.key))
+	})
 
 	resolved := make(map[string]map[string]*shardNodeInfo, len(patterns))
-	spent := 0
+	left := cache.patternMatchBudget
 	for _, p := range patterns {
-		spent += patternScanCost(p.key, len(shardPlacement))
-		if spent > cache.patternMatchBudget {
-			break
+		cost := patternScanCost(p.key, len(shardPlacement))
+		if cost > left {
+			continue
 		}
+		left -= cost
 		if nodes, ok := resolveIndexPattern(p.key, shardPlacement); ok {
 			resolved[p.key] = nodes
 		}

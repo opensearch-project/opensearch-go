@@ -224,6 +224,24 @@ func TestUpdateFromDiscoveryPatternEntries(t *testing.T) {
 			wantNodes: map[string]int32{"logs-1,orders": 3, "metrics-*": 2},
 		},
 		{
+			name:      "exact comma list after an over-budget glob still resolves",
+			budget:    5,
+			requests:  map[string]int{"logs-*": 9, "metrics-*": 7, "logs-1,orders": 3},
+			wantNodes: map[string]int32{"logs-*": 2, "metrics-*": 0, "logs-1,orders": 3},
+		},
+		{
+			name:      "glob larger than the budget leaves exact lists resolvable",
+			budget:    4,
+			requests:  map[string]int{"logs-*": 9, "logs-1,orders": 3},
+			wantNodes: map[string]int32{"logs-*": 0, "logs-1,orders": 3},
+		},
+		{
+			name:      "equal request rates resolve in key order",
+			budget:    5,
+			requests:  map[string]int{"metrics-*": 4, "logs-*": 4},
+			wantNodes: map[string]int32{"logs-*": 2, "metrics-*": 0},
+		},
+		{
 			name:      "unresolvable pattern costs no budget",
 			budget:    5,
 			requests:  map[string]int{"logs-*,-logs-1": 9, "metrics-*": 1},
