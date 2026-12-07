@@ -761,6 +761,8 @@ func TestPartialFailureFragment_Body(t *testing.T) {
 			contains: []string{
 				"func (r *DocumentCreateResp) WriteShardFailures() *ShardFailureError",
 				"Operation:    OperationCreate",
+				// The replica failures go with the counts, so the error can say why.
+				"Failures:     r.Shards.Failures",
 			},
 		},
 		{
