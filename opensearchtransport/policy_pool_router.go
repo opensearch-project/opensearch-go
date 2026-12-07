@@ -219,7 +219,7 @@ func (p *poolRouter) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 
 	// Rendezvous hash fallback.
 	fanOut := p.cache.effectiveFanOut(entry, indexName, len(conns))
-	shardNodes := entry.shardNodeNameSet()
+	shardNodes := entry.shardNodePlacement()
 
 	// Select top-K via rendezvous hash with jitter rotation.
 	bp := getConnSlice(fanOut)

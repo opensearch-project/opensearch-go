@@ -283,6 +283,31 @@ func BenchmarkPolicy(b *testing.B) {
 		})
 	}
 
+	// A broad pattern on a wide cluster: every node holds target shards, so
+	// the entry's placement map is too large for the stack.
+	b.Run("IndexRouter_Placement/idx-*_32Nodes", func(b *testing.B) {
+		names := make([]string, 32)
+		scoredConns := make([]*Connection, len(names))
+		for i := range names {
+			names[i] = "bench-data-" + strconv.Itoa(i)
+			rtt := time.Duration(500+i*50) * time.Microsecond
+			scoredConns[i] = createBenchConnection("http://"+names[i]+":9200", names[i], rtt, 100.0, RoleData)
+		}
+		policy := newIndexRouter(indexCacheConfig{})
+		_ = policy.DiscoveryUpdate(scoredConns, nil, nil)
+
+		req := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/idx-*/_search"}}
+		policy.cache.getOrCreate("idx-*")
+		policy.cache.updateFromDiscovery(benchPatternPlacement(64, names), len(names), time.Now())
+
+		b.ReportAllocs()
+		for b.Loop() {
+			hop, err := policy.Eval(b.Context(), req)
+			require.NoError(b, err)
+			require.NotNil(b, hop.Conn)
+		}
+	})
+
 	b.Run("IndexRouter_10Nodes", func(b *testing.B) {
 		scoredConns := make([]*Connection, 10)
 		for i := range scoredConns {
@@ -577,13 +602,13 @@ func BenchmarkRoutingPrimitives(b *testing.B) {
 
 	b.Run("RendezvousTopK_5of10_WithShardNodes", func(b *testing.B) {
 		conns := make([]*Connection, 10)
-		shardNodes := make(map[string]struct{})
+		shardNodes := make(map[string]*shardNodeInfo)
 		for i := range conns {
 			id := "bench-node-" + string(rune('a'+i))
 			rtt := time.Duration(500+i*200) * time.Microsecond
 			conns[i] = createBenchConnection("http://"+id+":9200", id, rtt, 100.0, RoleData)
 			if i < 4 { // First 4 nodes host shards
-				shardNodes[id] = struct{}{}
+				shardNodes[id] = &shardNodeInfo{Primaries: 1}
 			}
 		}
 		var jitter atomic.Int64

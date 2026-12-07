@@ -599,22 +599,15 @@ func carriesForward(old, next map[int]*shardNodes) bool {
 	return false
 }
 
-// shardNodeNameSet returns the set of node names hosting shards for an index,
-// or nil if unknown. Used by rendezvousTopK for shard-aware partitioning.
-func (entry *indexEntry) shardNodeNameSet() map[string]struct{} {
+// shardNodePlacement returns the per-node shard placement for an index, or
+// nil if unknown. The map is shared and must not be modified. Used by
+// rendezvousTopK for shard-aware partitioning.
+func (entry *indexEntry) shardNodePlacement() map[string]*shardNodeInfo {
 	p := entry.shardNodeNames.Load()
 	if p == nil {
 		return nil
 	}
-	m := *p
-	if len(m) == 0 {
-		return nil
-	}
-	set := make(map[string]struct{}, len(m))
-	for name := range m {
-		set[name] = struct{}{}
-	}
-	return set
+	return *p
 }
 
 // shardNodeInfoFor returns the shard info for a specific node on this index,

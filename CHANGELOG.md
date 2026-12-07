@@ -18,6 +18,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Add OpenSearch 3.10.0 to the CI compatibility matrix and make it the default integration test version, replacing 3.9.0. Earlier releases stay in the matrix under the 12-month support policy. Update the version-pinned cluster examples in `DEVELOPER_GUIDE.md` to 3.10.0. No client code change
 - Configure Dependabot to open weekly Go module and GitHub Actions updates against the `v5` maintenance branch, covering the same modules as `main` ([#1322](https://github.com/opensearch-project/opensearch-go/pull/1322))
 - Make the direct driver the default for `DocumentClient.MGet`, as shard-aware buffering already is for the `BulkIndexer`. An mget the client cannot split, because the transport keeps no shard map or none of its documents can be routed to a node, still goes to the cluster as one request. Set `MGetConfig.Driver` to `MGetDriverCoordinator`, `OPENSEARCH_GO_MGET=coordinator`, or use `WithMGetDriver` per call to keep sending every mget as one request. ([#1298](https://github.com/opensearch-project/opensearch-go/pull/1298))
+- Route a request without copying its index's shard placement. The router built a new set of shard-holding node names from the cached placement on every request, which allocated for an index whose shards spread over many nodes. It now reads the cached placement directly. On a 32-node placement this removes 3 allocations per request and cuts routing time by about a quarter ([#1436](https://github.com/opensearch-project/opensearch-go/pull/1436))
 
 ### Deprecated
 

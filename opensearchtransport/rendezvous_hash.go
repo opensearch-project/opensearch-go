@@ -43,9 +43,10 @@ var weightMapPool = sync.Pool{
 //     will coordinate/proxy the request to a shard node, adding a hop.
 //     Same tier-then-hash ordering applies.
 //
-// When shardNodes is nil (e.g., /_cat/shards unavailable), the partition
+// When shardNodeNames is empty (e.g., /_cat/shards unavailable), the partition
 // is skipped and all nodes are treated equally -- graceful degradation to
-// RTT-only slot selection.
+// RTT-only slot selection. Only its keys are read, so callers pass an index
+// entry's stored placement map as is, without copying it per request.
 //
 // After slot selection, the K-element result is rotated by jitter.Add(1) % K
 // to spread per-client preference across the slot set. When jitter is nil,
@@ -56,7 +57,7 @@ var weightMapPool = sync.Pool{
 // after consuming the result.
 func rendezvousTopK(
 	keyA, keyB string, conns []*Connection, k int, jitter *atomic.Int64,
-	shardNodeNames map[string]struct{}, buf *[]*Connection,
+	shardNodeNames map[string]*shardNodeInfo, buf *[]*Connection,
 ) []*Connection {
 	if len(conns) == 0 || k <= 0 {
 		return nil

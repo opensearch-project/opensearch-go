@@ -251,9 +251,9 @@ func TestRendezvousTopKShardPartition(t *testing.T) {
 	conns = append(conns, shardConns...)
 	conns = append(conns, nonShardConns...)
 
-	shardNodes := map[string]struct{}{
-		"s1": {},
-		"s2": {},
+	shardNodes := map[string]*shardNodeInfo{
+		"s1": {Primaries: 1},
+		"s2": {Replicas: 1},
 	}
 
 	t.Run("shard nodes preferred over non-shard", func(t *testing.T) {
