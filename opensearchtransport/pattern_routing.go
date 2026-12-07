@@ -75,7 +75,7 @@ func patternScanCost(key string, indexCount int) int {
 
 // resolveIndexPattern tallies, per node, the shards of every index in
 // placement that key selects. ok is false when the key cannot be resolved
-// safely, in which case callers keep today's routing: see
+// safely, in which case callers keep rendezvous routing: see
 // [resolvablePattern], plus an exact name absent from placement (alias or data
 // stream) and no matching shards. A wrong tally can only pick a worse
 // coordinator, never change results.
@@ -107,11 +107,13 @@ func resolveIndexPattern(key string, placement map[string]*indexShardPlacement) 
 	}
 	if !strings.Contains(key, "*") {
 		// Direct lookup; a repeated name counts once. key[:len(key)-len(rest)]
-		// is the list before e.
+		// is the list before e, with a trailing comma that splits into an
+		// empty element; resolvablePattern has rejected empty names, so it
+		// never matches e.
 		rest := key
 		for rest != "" {
 			e, after, _ := strings.Cut(rest, ",")
-			if !listHas(key[:len(key)-len(rest)], e) {
+			if !listSelects(key[:len(key)-len(rest)], e) {
 				add(placement[e])
 			}
 			rest = after
@@ -132,16 +134,6 @@ func resolveIndexPattern(key string, placement map[string]*indexShardPlacement) 
 		return nil, false
 	}
 	return nodes, true
-}
-
-// listHas reports whether the comma list has elem as one of its elements.
-func listHas(list, elem string) bool {
-	for e := range strings.SplitSeq(list, ",") {
-		if e == elem {
-			return true
-		}
-	}
-	return false
 }
 
 // listSelects reports whether any element of the comma list key selects name.
