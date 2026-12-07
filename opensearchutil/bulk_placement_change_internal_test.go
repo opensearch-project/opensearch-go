@@ -14,15 +14,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
-
-// quiet is how long a test waits to see that something does not happen.
-const quiet = 100 * time.Millisecond
 
 // heldRequest is a cluster, a server whose bulk requests are held until release
 // is called, and a bulk client that sends every item as a request of its own. Add of
@@ -60,15 +58,12 @@ func addAsync(bi BulkIndexer, item BulkIndexerItem) <-chan error {
 	return result
 }
 
-// requireHeldBack fails when a request reaches the server before the first one is let go.
+// requireHeldBack fails when a request reaches the server before the first one is
+// let go. It must be called in a synctest bubble; see requireNothingOn.
 func (h *heldRequest) requireHeldBack(t *testing.T) {
 	t.Helper()
 
-	select {
-	case node := <-h.server.entered:
-		t.Fatalf("the second action overtook the first: a request reached %s while the first was in flight", node)
-	case <-time.After(quiet):
-	}
+	requireNothingOn(t, h.server.entered, "the second action overtook the first while the first was in flight")
 }
 
 // secondAction is the next action on the document the first one wrote. It is the
@@ -113,21 +108,23 @@ func TestBulkIndexerKeepsOrderWhenTheShardMapChanges(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			h := newHeldRequest(t, before)
-			addDoc(t, h.bi, "idx", id, 1)
-			<-h.server.entered
-			addDoc(t, h.bi, "idx", id, 2)
+			synctest.Test(t, func(t *testing.T) {
+				h := newHeldRequest(t, before)
+				addDoc(t, h.bi, "idx", id, 1)
+				<-h.server.entered
+				addDoc(t, h.bi, "idx", id, 2)
 
-			tt.change(h.cluster)
-			third := addAsync(h.bi, BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: id, Body: seqBody(3)})
+				tt.change(h.cluster)
+				third := addAsync(h.bi, BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: id, Body: seqBody(3)})
 
-			h.requireHeldBack(t)
-			h.release()
-			require.NoError(t, <-third)
-			require.NoError(t, h.bi.Close(t.Context()))
+				h.requireHeldBack(t)
+				h.release()
+				require.NoError(t, <-third)
+				require.NoError(t, h.bi.Close(t.Context()))
 
-			requireSequence(t, h.server, 1, 2, 3)
-			require.Zero(t, h.bi.Stats().NumFailed, "a change in the shard map fails nothing")
+				requireSequence(t, h.server, 1, 2, 3)
+				require.Zero(t, h.bi.Stats().NumFailed, "a change in the shard map fails nothing")
+			})
 		})
 	}
 }
@@ -239,108 +236,113 @@ func TestBulkIndexerKeepsOrderWhenAnAddWaitingForMemorySpansAChange(t *testing.T
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			before, after := DefaultShardMap(8), DefaultShardMap(4)
-			x := documentOnDifferentShards(t, before, after)
-			z := documentOnOtherShard(t, before, before.Shard(x))
-			y := documentOnOtherShard(t, after, before.Shard(x), after.Shard(x), before.Shard(z))
+			synctest.Test(t, func(t *testing.T) {
+				before, after := DefaultShardMap(8), DefaultShardMap(4)
+				x := documentOnDifferentShards(t, before, after)
+				z := documentOnOtherShard(t, before, before.Shard(x))
+				y := documentOnOtherShard(t, after, before.Shard(x), after.Shard(x), before.Shard(z))
 
-			cluster := newFakeCluster(map[string]ShardMap{"idx": before}, "n0")
-			cluster.setShardMap("idx", before)
-			server := newFakeServer(cluster)
+				cluster := newFakeCluster(map[string]ShardMap{"idx": before}, "n0")
+				cluster.setShardMap("idx", before)
+				server := newFakeServer(cluster)
 
-			firstHeld, elsewhereHeld := make(chan struct{}), make(chan struct{})
-			thirdArrived := make(chan struct{})
-			var thirdOnce sync.Once
-			var secondAnswered, overtaken atomic.Bool
-			server.advance = func(r sentRequest) {
-				for _, a := range r.actions {
-					switch {
-					case a.meta.DocumentID == z:
-						<-elsewhereHeld
-					case a.meta.DocumentID != x:
-					case a.seq == 1:
-						<-firstHeld
-					case a.seq == 2:
-						// A third action that does not wait for this one gets the time to
-						// reach the server before this one is answered.
-						select {
-						case <-thirdArrived:
-						case <-time.After(time.Second):
+				firstHeld, elsewhereHeld := make(chan struct{}), make(chan struct{})
+				thirdArrived := make(chan struct{})
+				var thirdOnce sync.Once
+				var secondAnswered, overtaken atomic.Bool
+				server.advance = func(r sentRequest) {
+					for _, a := range r.actions {
+						switch {
+						case a.meta.DocumentID == z:
+							<-elsewhereHeld
+						case a.meta.DocumentID != x:
+						case a.seq == 1:
+							<-firstHeld
+						case a.seq == 2:
+							// A third action that does not wait for this one reaches the
+							// server before this one is answered. The timer fires once every
+							// goroutine of the bubble is blocked, when the third action has
+							// gone as far as it can.
+							select {
+							case <-thirdArrived:
+							case <-time.After(time.Second):
+							}
+							secondAnswered.Store(true)
+						case a.seq == 3:
+							overtaken.Store(!secondAnswered.Load())
+							thirdOnce.Do(func() { close(thirdArrived) })
 						}
-						secondAnswered.Store(true)
-					case a.seq == 3:
-						overtaken.Store(!secondAnswered.Load())
-						thirdOnce.Do(func() { close(thirdArrived) })
 					}
 				}
-			}
 
-			itemBytes := docBytes("idx", x, 1)
-			oneItem := itemHeldBytes(BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: x, Body: seqBody(1)}, itemBytes)
-			cfg := fixedBatches(itemBytes, 1)
-			// The second action on x waits while the first is out, and gets its memory
-			// back when the first is answered, whether or not z's is.
-			cfg.MaxMemoryBytes = int(oneItem)
-			if tt.heldElsewhere {
-				cfg.MaxMemoryBytes = int(2 * oneItem)
-			}
-			bi := newBulkClient(t, server, cfg).(*bulkClient)
+				itemBytes := docBytes("idx", x, 1)
+				oneItem := itemHeldBytes(BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: x, Body: seqBody(1)}, itemBytes)
+				cfg := fixedBatches(itemBytes, 1)
+				// The second action on x waits while the first is out, and gets its memory
+				// back when the first is answered, whether or not z's is.
+				cfg.MaxMemoryBytes = int(oneItem)
+				if tt.heldElsewhere {
+					cfg.MaxMemoryBytes = int(2 * oneItem)
+				}
+				bi := newBulkClient(t, server, cfg).(*bulkClient)
 
-			blocked := make(chan struct{}, 4)
-			relieve := bi.budget.onBlock
-			bi.budget.onBlock = func() {
-				relieve()
-				blocked <- struct{}{}
-			}
-
-			addDoc(t, bi, "idx", x, 1)
-			if tt.heldElsewhere {
-				addDoc(t, bi, "idx", z, 20)
-			}
-			second := addAsync(bi, BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: x, Body: seqBody(2)})
-			receive(t, blocked)
-
-			cluster.setShardMap("idx", after)
-			other := addAsync(bi, BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: y, Body: seqBody(10)})
-			require.Eventually(t, func() bool {
-				if bi.placement.TryLock() {
-					bi.placement.Unlock()
-
-					return false
+				blocked := make(chan struct{}, 4)
+				relieve := bi.budget.onBlock
+				bi.budget.onBlock = func() {
+					relieve()
+					blocked <- struct{}{}
 				}
 
-				return true
-			}, 10*time.Second, time.Millisecond, "the Add for the other document waits out the index's buffers")
+				addDoc(t, bi, "idx", x, 1)
+				if tt.heldElsewhere {
+					addDoc(t, bi, "idx", z, 20)
+				}
+				second := addAsync(bi, BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: x, Body: seqBody(2)})
+				receive(t, blocked)
 
-			close(firstHeld)
-			// An order-keeping second action waits for the change, which waits for z;
-			// one that does not is queued while z is still out.
-			secondErr, secondDone := error(nil), false
-			select {
-			case secondErr = <-second:
-				secondDone = true
-			case <-time.After(time.Second):
-			}
-			close(elsewhereHeld)
-			if !secondDone {
-				secondErr = <-second
-			}
-			require.NoError(t, secondErr)
-			require.NoError(t, <-other)
-			addDoc(t, bi, "idx", x, 3)
-			require.NoError(t, bi.Close(t.Context()))
+				cluster.setShardMap("idx", after)
+				other := addAsync(bi, BulkIndexerItem{Index: "idx", Action: actionIndex, DocumentID: y, Body: seqBody(10)})
+				require.Eventually(t, func() bool {
+					if bi.placement.TryLock() {
+						bi.placement.Unlock()
 
-			var got []int
-			for _, r := range server.requests() {
-				for _, a := range r.actions {
-					if a.meta.DocumentID == x {
-						got = append(got, a.seq)
+						return false
+					}
+
+					return true
+				}, 10*time.Second, time.Millisecond, "the Add for the other document waits out the index's buffers")
+
+				close(firstHeld)
+				// An order-keeping second action waits for the change, which waits for z;
+				// one that does not is queued while z is still out.
+				synctest.Wait()
+				secondErr, secondDone := error(nil), false
+				select {
+				case secondErr = <-second:
+					secondDone = true
+				default:
+				}
+				close(elsewhereHeld)
+				if !secondDone {
+					secondErr = <-second
+				}
+				require.NoError(t, secondErr)
+				require.NoError(t, <-other)
+				addDoc(t, bi, "idx", x, 3)
+				require.NoError(t, bi.Close(t.Context()))
+
+				var got []int
+				for _, r := range server.requests() {
+					for _, a := range r.actions {
+						if a.meta.DocumentID == x {
+							got = append(got, a.seq)
+						}
 					}
 				}
-			}
-			require.False(t, overtaken.Load(), "the third action on x reached the server before the second was answered")
-			require.Equal(t, []int{1, 2, 3}, got, "the actions on x reach the server in the order they were added")
-			require.Zero(t, bi.Stats().NumFailed)
+				require.False(t, overtaken.Load(), "the third action on x reached the server before the second was answered")
+				require.Equal(t, []int{1, 2, 3}, got, "the actions on x reach the server in the order they were added")
+				require.Zero(t, bi.Stats().NumFailed)
+			})
 		})
 	}
 }
@@ -377,24 +379,26 @@ func TestBulkIndexerIgnoresAChangeAnUnversionedRouterReports(t *testing.T) {
 func TestBulkIndexerKeepsOrderWhenAShardRelocates(t *testing.T) {
 	t.Parallel()
 
-	h := newHeldRequest(t, DefaultShardMap(8))
-	h.cluster.setPlacement(func(string, int) string { return "n0" })
-	addDoc(t, h.bi, "idx", "x", 1)
-	require.Equal(t, "n0", <-h.server.entered)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeldRequest(t, DefaultShardMap(8))
+		h.cluster.setPlacement(func(string, int) string { return "n0" })
+		addDoc(t, h.bi, "idx", "x", 1)
+		require.Equal(t, "n0", <-h.server.entered)
 
-	h.cluster.setPlacement(func(string, int) string { return "n1" })
-	second := addAsync(h.bi, secondAction("x"))
+		h.cluster.setPlacement(func(string, int) string { return "n1" })
+		second := addAsync(h.bi, secondAction("x"))
 
-	h.requireHeldBack(t)
-	h.release()
-	require.NoError(t, <-second)
-	require.NoError(t, h.bi.Close(t.Context()))
+		h.requireHeldBack(t)
+		h.release()
+		require.NoError(t, <-second)
+		require.NoError(t, h.bi.Close(t.Context()))
 
-	requireSequence(t, h.server, 1, 2)
-	requests := h.server.requests()
-	require.Equal(t, "n0", requests[0].node)
-	require.Equal(t, "n1", requests[1].node, "the shard's next request goes to the node that hosts it now")
-	require.Zero(t, h.server.overlaps())
+		requireSequence(t, h.server, 1, 2)
+		requests := h.server.requests()
+		require.Equal(t, "n0", requests[0].node)
+		require.Equal(t, "n1", requests[1].node, "the shard's next request goes to the node that hosts it now")
+		require.Zero(t, h.server.overlaps())
+	})
 }
 
 // TestBulkIndexerKeepsOrderWhenTheShardsNodeDisappears: the router still places the
@@ -403,21 +407,23 @@ func TestBulkIndexerKeepsOrderWhenAShardRelocates(t *testing.T) {
 func TestBulkIndexerKeepsOrderWhenTheShardsNodeDisappears(t *testing.T) {
 	t.Parallel()
 
-	h := newHeldRequest(t, DefaultShardMap(8))
-	h.cluster.setPlacement(func(string, int) string { return "n0" })
-	addDoc(t, h.bi, "idx", "x", 1)
-	require.Equal(t, "n0", <-h.server.entered)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeldRequest(t, DefaultShardMap(8))
+		h.cluster.setPlacement(func(string, int) string { return "n0" })
+		addDoc(t, h.bi, "idx", "x", 1)
+		require.Equal(t, "n0", <-h.server.entered)
 
-	h.cluster.setPlacement(func(string, int) string { return "" })
-	second := addAsync(h.bi, secondAction("x"))
+		h.cluster.setPlacement(func(string, int) string { return "" })
+		second := addAsync(h.bi, secondAction("x"))
 
-	h.requireHeldBack(t)
-	h.release()
-	require.NoError(t, <-second)
-	require.NoError(t, h.bi.Close(t.Context()))
+		h.requireHeldBack(t)
+		h.release()
+		require.NoError(t, <-second)
+		require.NoError(t, h.bi.Close(t.Context()))
 
-	requireSequence(t, h.server, 1, 2)
-	require.Zero(t, h.server.overlaps())
+		requireSequence(t, h.server, 1, 2)
+		require.Zero(t, h.server.overlaps())
+	})
 }
 
 // TestWaitQuiesced: an Add turned back while its index drains waits for the drain to

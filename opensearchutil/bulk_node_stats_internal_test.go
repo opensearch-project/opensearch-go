@@ -225,3 +225,27 @@ func TestBulkIndexerGetTargetStatsTakesNoLockAndDoesNotAllocate(t *testing.T) {
 
 	require.NoError(t, bi.Close(t.Context()))
 }
+
+// TestHoldReductionString: a reduction is named as metrics label it, and a value
+// that is no reduction is "unknown".
+func TestHoldReductionString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		r    HoldReduction
+		want string
+	}{
+		{name: "rejected", r: HoldReductionRejected, want: "rejected"},
+		{name: "sojourn", r: HoldReductionSojourn, want: "sojourn"},
+		{name: "past the last", r: HoldReduction(numHoldReductions), want: unknownName},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tt.want, tt.r.String())
+		})
+	}
+}
