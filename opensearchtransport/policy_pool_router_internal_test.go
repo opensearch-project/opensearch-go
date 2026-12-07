@@ -972,3 +972,55 @@ func TestPoolRouterAdaptiveMCSR(t *testing.T) {
 			"should fall back to per-node cwnd (10) when cluster cwnd is 0")
 	})
 }
+
+// The default router wraps many role policies around one shared cache. One
+// discovery cycle must decay its request counters and run idle eviction once,
+// not once per wrapper.
+func TestUpdateShardPlacementTreeUpdatesEachCacheOnce(t *testing.T) {
+	t.Parallel()
+
+	const decayFactor = 0.5
+	const start = 1000.0
+
+	tests := []struct {
+		name string
+		// wrappers is the number of poolRouters sharing the first cache; other
+		// is the number of poolRouters on a second cache.
+		wrappers, other int
+	}{
+		{name: "one wrapper", wrappers: 1},
+		{name: "four wrappers share one cache", wrappers: 4},
+		{name: "two caches each update once", wrappers: 3, other: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			newCache := func() *indexCache {
+				return newIndexCache(indexCacheConfig{decayFactor: decayFactor})
+			}
+			shared, second := newCache(), newCache()
+			var policies []Policy
+			for range tt.wrappers {
+				policies = append(policies, wrapWithRouter(&mockPolicy{enabled: true}, shared, &shardCostForReads, poolSearch, nil))
+			}
+			for range tt.other {
+				policies = append(policies, wrapWithRouter(&mockPolicy{enabled: true}, second, &shardCostForReads, poolSearch, nil))
+			}
+
+			entries := map[*indexCache]*indexEntry{shared: shared.getOrCreate("idx"), second: second.getOrCreate("idx")}
+			for _, e := range entries {
+				e.requestDecay.store(start)
+			}
+
+			updateShardPlacementTree(NewPolicy(policies...), map[string]*indexShardPlacement{}, 3)
+
+			require.InDelta(t, start*decayFactor, entries[shared].requestDecay.load(), 1e-9)
+			wantSecond := start
+			if tt.other > 0 {
+				wantSecond = start * decayFactor
+			}
+			require.InDelta(t, wantSecond, entries[second].requestDecay.load(), 1e-9)
+		})
+	}
+}

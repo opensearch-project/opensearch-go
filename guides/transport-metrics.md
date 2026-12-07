@@ -165,13 +165,14 @@ When request routing is active, `Metrics.Router` contains a `RouterSnapshot` wit
 
 Each index with an active index cache entry produces an entry in `Router.Indexes`.
 
-| Field         | JSON           | Type         | Description                                      |
-| ------------- | -------------- | ------------ | ------------------------------------------------ |
-| `Name`        | `name`         | `string`     | Index name                                       |
-| `FanOut`      | `fan_out`      | `int`        | Current fan-out (candidate count) for this index |
-| `ShardNodes`  | `shard_nodes`  | `int`        | Nodes with known shard placement for this index  |
-| `RequestRate` | `request_rate` | `float64`    | Smoothed request rate                            |
-| `IdleSince`   | `idle_since`   | `*time.Time` | When the index became idle (nil if active)       |
+| Field          | JSON            | Type         | Description                                                                           |
+| -------------- | --------------- | ------------ | ------------------------------------------------------------------------------------- |
+| `Name`         | `name`          | `string`     | Index name                                                                            |
+| `IndexPattern` | `index_pattern` | `bool`       | True when `Name` is a wildcard or comma list of indexes; omitted from JSON when false |
+| `FanOut`       | `fan_out`       | `int`        | Current fan-out (candidate count) for this index                                      |
+| `ShardNodes`   | `shard_nodes`   | `int`        | Nodes with known shard placement for this index                                       |
+| `RequestRate`  | `request_rate`  | `float64`    | Smoothed request rate                                                                 |
+| `IdleSince`    | `idle_since`    | `*time.Time` | When the index became idle (nil if active)                                            |
 
 ---
 

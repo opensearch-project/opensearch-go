@@ -211,7 +211,7 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 
 	// Rendezvous hash fallback: select top-K via fan-out.
 	fanOut := p.cache.effectiveFanOut(entry, indexName, len(conns))
-	shardNodes := entry.shardNodeNameSet()
+	shardNodes := entry.shardNodePlacement()
 
 	// Select top-K via rendezvous hash with jitter rotation.
 	bp := getConnSlice(fanOut)
