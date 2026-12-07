@@ -247,6 +247,7 @@ func (r *IndexResp) WriteShardFailures() *ShardFailureError {
 		Operation:    OperationIndex,
 		FailedShards: r.Shards.Failed,
 		TotalShards:  r.Shards.Total,
+		Failures:     r.Shards.Failures,
 	}
 }
 
