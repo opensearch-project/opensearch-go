@@ -580,6 +580,7 @@ func (r *{{.RespType}}) WriteShardFailures() *ShardFailureError {
 		Operation:    {{.WriteOperation}},
 		FailedShards: r.Shards.Failed,
 		TotalShards:  r.Shards.Total,
+		Failures:     r.Shards.Failures,
 	}
 }
 

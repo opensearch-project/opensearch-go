@@ -491,3 +491,95 @@ func TestRequireSuccessRate(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// First failure in the message
+// ---------------------------------------------------------------------------
+
+// TestPartialErrorsNameFirstFailure: a partial-failure error whose failures
+// carry the server's error ends its message with the first of them, as
+// ErrorCause.String writes it, so a logged error says why and not only how many.
+// One whose failures carry no error keeps the count alone.
+func TestPartialErrorsNameFirstFailure(t *testing.T) {
+	t.Parallel()
+
+	parse, ctrl := "failed to parse", "Illegal unquoted character ((CTRL-CHAR, code 31))"
+	rejected := opensearchapi.ErrorCause{
+		Type: "mapper_parsing_exception", Reason: &parse,
+		CausedBy: &opensearchapi.ErrorCause{Type: "i_o_exception", Reason: &ctrl},
+	}
+	const rejectedText = `{type: mapper_parsing_exception, reason: failed to parse, ` +
+		`caused_by: {type: i_o_exception, reason: Illegal unquoted character ((CTRL-CHAR, code 31))}}`
+
+	queryFailed := "failed to create query"
+	shardCause := opensearchapi.ErrorCause{Type: "query_shard_exception", Reason: &queryFailed}
+	index, node := "logs", "node-2"
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "bulk: the first item with an error",
+			err: &opensearchapi.PartialBulkError{
+				FailedItems:    []opensearchapi.BulkRespItem{{Status: 400}, {Status: 400, Error: &rejected}},
+				SucceededCount: 8,
+			},
+			want: "bulk operation partially failed: 2/10 items failed; first failure: status 400: " + rejectedText,
+		},
+		{
+			name: "bulk: no item has an error",
+			err: &opensearchapi.PartialBulkError{
+				FailedItems:    []opensearchapi.BulkRespItem{{Status: 400}},
+				SucceededCount: 1,
+			},
+			want: "bulk operation partially failed: 1/2 items failed",
+		},
+		{
+			name: "search: the first shard failure, with its index, shard and node",
+			err: &opensearchapi.PartialSearchError{
+				FailedShards: 1, TotalShards: 5,
+				Failures: []opensearchapi.ShardSearchFailure{{Index: &index, Shard: 3, Node: &node, Reason: shardCause}},
+			},
+			want: "search partially failed: 1/5 shards failed; first failure: index logs, shard 3, node node-2: " +
+				"{type: query_shard_exception, reason: failed to create query}",
+		},
+		{
+			name: "search: a shard failure without index or node",
+			err: &opensearchapi.PartialSearchError{
+				FailedShards: 1, TotalShards: 2,
+				Failures: []opensearchapi.ShardSearchFailure{{Shard: 0, Reason: shardCause}},
+			},
+			want: "search partially failed: 1/2 shards failed; first failure: shard 0: " +
+				"{type: query_shard_exception, reason: failed to create query}",
+		},
+		{
+			name: "write: the first replica failure",
+			err: &opensearchapi.ShardFailureError{
+				Operation: opensearchapi.OperationIndex, FailedShards: 1, TotalShards: 2,
+				Failures: []opensearchapi.ShardSearchFailure{{Index: &index, Shard: 1, Node: &node, Reason: shardCause}},
+			},
+			want: "index had shard failures: 1/2 shards failed; first failure: index logs, shard 1, node node-2: " +
+				"{type: query_shard_exception, reason: failed to create query}",
+		},
+		{
+			name: "multi-search: the first sub-query with an error",
+			err: &opensearchapi.MultiSearchItemError{
+				Items: []opensearchapi.MultiSearchItemFailure{
+					{Index: 2, ErrorRespBase: opensearchapi.ErrorRespBase{Status: 400, Error: shardCause}},
+				},
+				SucceededCount: 3,
+			},
+			want: "multi-search partially failed: 1/4 sub-queries failed; first failure: sub-query 2, status 400: " +
+				"{type: query_shard_exception, reason: failed to create query}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tt.want, tt.err.Error())
+		})
+	}
+}

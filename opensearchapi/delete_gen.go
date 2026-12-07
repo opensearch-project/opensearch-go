@@ -209,6 +209,7 @@ func (r *DeleteResp) WriteShardFailures() *ShardFailureError {
 		Operation:    OperationDelete,
 		FailedShards: r.Shards.Failed,
 		TotalShards:  r.Shards.Total,
+		Failures:     r.Shards.Failures,
 	}
 }
 

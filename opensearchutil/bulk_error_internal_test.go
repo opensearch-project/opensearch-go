@@ -82,11 +82,13 @@ func TestBulkErrorIs(t *testing.T) {
 }
 
 // TestBulkErrorMessage: the message is the cause's, or for an item the cluster
-// rejected, the action, the document ID and the cluster's reason.
+// rejected, the action, the document ID, the cluster's reason and the chain of
+// causes under it.
 func TestBulkErrorMessage(t *testing.T) {
 	t.Parallel()
 
 	id, reason := "doc-1", "failed to parse"
+	ioReason, streamReason := "Illegal unquoted character ((CTRL-CHAR, code 31))", "at byte offset 10"
 	tests := []struct {
 		name string
 		err  *BulkError
@@ -99,6 +101,21 @@ func TestBulkErrorMessage(t *testing.T) {
 				ID: &id, Status: http.StatusBadRequest, Error: &opensearchapi.ErrorCause{Type: "mapper_parsing_exception", Reason: &reason},
 			}},
 			want: `"index" "doc-1" rejected: "mapper_parsing_exception": "failed to parse"`,
+		},
+		{
+			name: "a rejection with a chain of causes",
+			err: &BulkError{Layer: LayerItem, Status: http.StatusBadRequest, action: actionIndex, Resp: opensearchapi.BulkRespItem{
+				ID: &id, Status: http.StatusBadRequest, Error: &opensearchapi.ErrorCause{
+					Type: "mapper_parsing_exception", Reason: &reason,
+					CausedBy: &opensearchapi.ErrorCause{
+						Type: "i_o_exception", Reason: &ioReason,
+						CausedBy: &opensearchapi.ErrorCause{Type: "stream_read_exception", Reason: &streamReason},
+					},
+				},
+			}},
+			want: `"index" "doc-1" rejected: "mapper_parsing_exception": "failed to parse", ` +
+				`caused_by: {type: i_o_exception, reason: Illegal unquoted character ((CTRL-CHAR, code 31)), ` +
+				`caused_by: {type: stream_read_exception, reason: at byte offset 10}}`,
 		},
 		{
 			name: "a rejection with a status alone",

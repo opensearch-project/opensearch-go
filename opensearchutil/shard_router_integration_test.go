@@ -407,9 +407,11 @@ func TestBulkIndexerSendsEachBatchToItsPrimary_Integration(t *testing.T) {
 	awaitPlaced(t, ctx, client, index, docIDs)
 	router := opensearchutil.ClientShardRouter(client)
 
+	var failures bulkFailures
 	bi, err := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
-		Client:        client,
-		FlushInterval: time.Hour, // Only Close flushes.
+		Client:           client,
+		FlushInterval:    time.Hour, // Only Close flushes.
+		OnUnhandledError: failures.recordUnhandled,
 	})
 	require.NoError(t, err)
 
@@ -427,8 +429,9 @@ func TestBulkIndexerSendsEachBatchToItsPrimary_Integration(t *testing.T) {
 	require.NoError(t, bi.Close(ctx))
 
 	stats := bi.Stats()
-	require.EqualValues(t, numDocs, stats.NumIndexed)
-	require.Zero(t, stats.NumFailed)
+	require.Zero(t, failures.Count(), failures.String())
+	require.Zero(t, stats.NumFailed, failures.String())
+	require.EqualValues(t, numDocs, stats.NumIndexed, failures.String())
 	require.EqualValues(t, numDocs, stats.NumGroupedItems)
 
 	// Each request went to a node that hosts shards of the index, and every such
@@ -494,11 +497,13 @@ func TestBulkIndexerKeepsOrderWhenShardMapArrives_Integration(t *testing.T) {
 	_, known := lookupOne(router, index, "x")
 	require.False(t, known, "the index must be unknown to the transport when the writes start")
 
+	var failures bulkFailures
 	bi, err := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
-		Client:        client,
-		FlushBytes:    2000, // Small, so batches fill and are sent many times.
-		Sizing:        opensearchutil.BulkSizing{Shard: opensearchutil.ShardFixed, Target: opensearchutil.TargetFixed},
-		FlushInterval: time.Hour,
+		Client:           client,
+		FlushBytes:       2000, // Small, so batches fill and are sent many times.
+		Sizing:           opensearchutil.BulkSizing{Shard: opensearchutil.ShardFixed, Target: opensearchutil.TargetFixed},
+		FlushInterval:    time.Hour,
+		OnUnhandledError: failures.recordUnhandled,
 	})
 	require.NoError(t, err)
 
@@ -529,8 +534,9 @@ func TestBulkIndexerKeepsOrderWhenShardMapArrives_Integration(t *testing.T) {
 	require.NoError(t, bi.Close(ctx))
 
 	stats := bi.Stats()
-	require.EqualValues(t, numIDs*rounds, stats.NumIndexed)
-	require.Zero(t, stats.NumFailed)
+	require.Zero(t, failures.Count(), failures.String())
+	require.Zero(t, stats.NumFailed, failures.String())
+	require.EqualValues(t, numIDs*rounds, stats.NumIndexed, failures.String())
 
 	_, err = client.Indices.Refresh(ctx, &opensearchapi.IndicesRefreshReq{Indices: []string{index}})
 	require.NoError(t, err)
@@ -575,10 +581,12 @@ func TestBulkIndexerWithWrongShardMapStillIndexesEverything_Integration(t *testi
 	createShardTestIndex(t, ctx, client, index,
 		fmt.Sprintf(`{"index":{"number_of_shards":%d,"number_of_replicas":0}}`, realShards))
 
+	var failures bulkFailures
 	bi, err := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
-		Client:        client,
-		FlushInterval: time.Hour,
-		ShardRouter:   opensearchutil.StaticShardRouter{index: opensearchutil.DefaultShardMap(claimedShards)},
+		Client:           client,
+		FlushInterval:    time.Hour,
+		ShardRouter:      opensearchutil.StaticShardRouter{index: opensearchutil.DefaultShardMap(claimedShards)},
+		OnUnhandledError: failures.recordUnhandled,
 	})
 	require.NoError(t, err)
 
@@ -590,8 +598,9 @@ func TestBulkIndexerWithWrongShardMapStillIndexesEverything_Integration(t *testi
 	require.NoError(t, bi.Close(ctx))
 
 	stats := bi.Stats()
-	require.EqualValues(t, numDocs, stats.NumIndexed)
-	require.Zero(t, stats.NumFailed)
+	require.Zero(t, failures.Count(), failures.String())
+	require.Zero(t, stats.NumFailed, failures.String())
+	require.EqualValues(t, numDocs, stats.NumIndexed, failures.String())
 	require.EqualValues(t, numDocs, stats.NumGroupedItems, "the indexer placed documents by the shard map it was given")
 
 	_, err = client.Indices.Refresh(ctx, &opensearchapi.IndicesRefreshReq{Indices: []string{index}})
@@ -653,11 +662,13 @@ func TestBulkIndexerSendsOneShardsBatchesToItsPrimary_Integration(t *testing.T) 
 		seen := awaitShardTarget(t, ctx, perIndex, tt.index, "warm-up")
 		tt.wantHost = seen.Node.Conn.URL.Host
 
+		var failures bulkFailures
 		bi, err := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
-			Client:        perIndex,
-			FlushBytes:    2000,
-			Sizing:        opensearchutil.BulkSizing{Shard: opensearchutil.ShardFixed, Target: opensearchutil.TargetFixed},
-			FlushInterval: time.Hour,
+			Client:           perIndex,
+			FlushBytes:       2000,
+			Sizing:           opensearchutil.BulkSizing{Shard: opensearchutil.ShardFixed, Target: opensearchutil.TargetFixed},
+			FlushInterval:    time.Hour,
+			OnUnhandledError: failures.recordUnhandled,
 		})
 		require.NoError(t, err)
 
@@ -667,7 +678,8 @@ func TestBulkIndexerSendsOneShardsBatchesToItsPrimary_Integration(t *testing.T) 
 			}))
 		}
 		require.NoError(t, bi.Close(ctx))
-		require.EqualValues(t, numDocs, bi.Stats().NumIndexed)
+		require.Zero(t, failures.Count(), failures.String())
+		require.EqualValues(t, numDocs, bi.Stats().NumIndexed, failures.String())
 
 		hosts := observer.seen()
 		require.Greater(t, len(hosts), 3, "the workload must have made several requests")
