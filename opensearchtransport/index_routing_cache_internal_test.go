@@ -301,7 +301,7 @@ func TestIndexCacheUpdateFromDiscovery(t *testing.T) {
 		c.updateFromDiscovery(shardPlacement, 10, time.Now())
 
 		require.Equal(t, int32(3), entry.shardNodeCount.Load())
-		ids := entry.shardNodeNameSet()
+		ids := entry.shardNodePlacement()
 		require.Len(t, ids, 3)
 		require.Contains(t, ids, "node1")
 	})
@@ -366,7 +366,7 @@ func TestIndexCacheUpdateFromDiscovery(t *testing.T) {
 		c.updateFromDiscovery(shardPlacement, 10, time.Now())
 
 		require.Equal(t, int32(0), entry.shardNodeCount.Load())
-		require.Nil(t, entry.shardNodeNameSet())
+		require.Nil(t, entry.shardNodePlacement())
 	})
 }
 
@@ -519,22 +519,22 @@ func TestIndexCacheShardMapMerge(t *testing.T) {
 	}
 }
 
-func TestIndexEntryShardNodeNameSet(t *testing.T) {
+func TestIndexEntryShardNodePlacement(t *testing.T) {
 	t.Parallel()
 
 	t.Run("nil pointer returns nil", func(t *testing.T) {
 		t.Parallel()
 		entry := &indexEntry{}
-		require.Nil(t, entry.shardNodeNameSet())
+		require.Nil(t, entry.shardNodePlacement())
 	})
 
-	t.Run("returns stored set", func(t *testing.T) {
+	t.Run("returns stored placement", func(t *testing.T) {
 		t.Parallel()
 		entry := &indexEntry{}
 		ids := map[string]*shardNodeInfo{"a": {Replicas: 1}, "b": {Primaries: 1}}
 		entry.shardNodeNames.Store(&ids)
 
-		got := entry.shardNodeNameSet()
+		got := entry.shardNodePlacement()
 		require.Len(t, got, 2)
 		require.Contains(t, got, "a")
 		require.Contains(t, got, "b")

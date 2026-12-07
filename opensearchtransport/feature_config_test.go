@@ -145,6 +145,27 @@ func TestParseRoutingConfig_UnknownFlag(t *testing.T) {
 	require.False(t, features.shardExactEnabled())
 }
 
+func TestParseRoutingConfig_PatternRouting(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		config string
+		want   bool
+	}{
+		{"default", "", true},
+		{"disabled", "-pattern_routing", false},
+		{"re-enabled", "-pattern_routing,+pattern_routing", true},
+		{"unrelated flag", "-shard_exact", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, parseRoutingConfig(tt.config).patternRoutingEnabled())
+		})
+	}
+}
+
 // --- parseDiscoveryConfig tests ---
 
 func TestParseDiscoveryConfig_Empty(t *testing.T) {
