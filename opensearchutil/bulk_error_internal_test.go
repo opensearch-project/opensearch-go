@@ -114,7 +114,7 @@ func TestBulkErrorMessage(t *testing.T) {
 				},
 			}},
 			want: `"index" "doc-1" rejected: "mapper_parsing_exception": "failed to parse", ` +
-				`caused by: {type: i_o_exception, reason: Illegal unquoted character ((CTRL-CHAR, code 31)), ` +
+				`caused_by: {type: i_o_exception, reason: Illegal unquoted character ((CTRL-CHAR, code 31)), ` +
 				`caused_by: {type: stream_read_exception, reason: at byte offset 10}}`,
 		},
 		{

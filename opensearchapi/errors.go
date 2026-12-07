@@ -322,7 +322,7 @@ type ShardFailureError struct {
 	FailedShards int
 	TotalShards  int
 	// Failures are the replica failures the server reported in the response's
-	// _shards, each with the shard, the node and the reason.
+	// _shards, each with the index, the shard, the node and the reason.
 	Failures []ShardSearchFailure
 }
 

@@ -195,7 +195,7 @@ func (e *BulkError) Error() string {
 
 		msg := fmt.Sprintf("%q %q rejected: %q: %q", e.action, id, e.Resp.Error.Type, reason)
 		if e.Resp.Error.CausedBy != nil {
-			msg += ", caused by: " + e.Resp.Error.CausedBy.String()
+			msg += ", caused_by: " + e.Resp.Error.CausedBy.String()
 		}
 		return msg
 	}

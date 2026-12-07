@@ -7,8 +7,8 @@
 package opensearchapi
 
 import (
+	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -19,8 +19,10 @@ import (
 // document reports "failed to parse", and its caused_by says why.
 //
 // The format follows [opensearch.CausedBy.String]: "{type: T, reason: R,
-// caused_by: {...}}". It leaves out stack_trace, header, failed_shards and
-// suppressed, which the struct carries in full.
+// caused_by: {...}}", except that a field the server did not send, reason
+// included, is left out rather than written empty. Of position it writes only
+// the offset, and it leaves out stack_trace, header, failed_shards, suppressed,
+// script_stack and grouped, which the struct carries in full.
 //
 // String has a value receiver, so it applies to an ErrorCause held by value,
 // as in [ShardFailure].Reason, as well as by pointer, as in
@@ -38,9 +40,9 @@ func (e ErrorCause) String() string {
 func (e IndicesShardStoresShardStoreException) String() string {
 	var b strings.Builder
 	e.writeTo(&b)
-	writeStringField(&b, "index", e.Index)
-	writeStringField(&b, "index_uuid", e.IndexUUID)
-	writeStringField(&b, "shard", e.Shard)
+	writeField(&b, "index", e.Index)
+	writeField(&b, "index_uuid", e.IndexUUID)
+	writeField(&b, "shard", e.Shard)
 	b.WriteByte('}')
 	return b.String()
 }
@@ -50,22 +52,22 @@ func (e IndicesShardStoresShardStoreException) String() string {
 func (e *ErrorCause) writeTo(b *strings.Builder) {
 	b.WriteString("{type: ")
 	b.WriteString(e.Type)
-	writeStringField(b, "reason", e.Reason)
+	writeField(b, "reason", e.Reason)
 
-	writeIntField(b, "line", e.Line)
-	writeIntField(b, "col", e.Col)
-	writeStringField(b, "phase", e.Phase)
-	writeStringField(b, "node_id", e.NodeID)
-	writeInt64Field(b, "bytes_wanted", e.BytesWanted)
-	writeInt64Field(b, "bytes_limit", e.BytesLimit)
-	writeStringField(b, "durability", e.Durability)
-	writeIntField(b, "max_buckets", e.MaxBuckets)
-	writeStringField(b, "limit_entity", e.LimitEntity)
-	writeIntField(b, "response_limit", e.RespLimit)
-	writeStringField(b, "lang", e.Lang)
-	writeStringField(b, "script", e.Script)
+	writeField(b, "line", e.Line)
+	writeField(b, "col", e.Col)
+	writeField(b, "phase", e.Phase)
+	writeField(b, "node_id", e.NodeID)
+	writeField(b, "bytes_wanted", e.BytesWanted)
+	writeField(b, "bytes_limit", e.BytesLimit)
+	writeField(b, "durability", e.Durability)
+	writeField(b, "max_buckets", e.MaxBuckets)
+	writeField(b, "limit_entity", e.LimitEntity)
+	writeField(b, "response_limit", e.RespLimit)
+	writeField(b, "lang", e.Lang)
+	writeField(b, "script", e.Script)
 	if e.Position != nil {
-		writeIntField(b, "position.offset", e.Position.Offset)
+		writeField(b, "position.offset", e.Position.Offset)
 	}
 
 	if e.CausedBy != nil {
@@ -92,30 +94,10 @@ func (e *ErrorCause) writeTo(b *strings.Builder) {
 	}
 }
 
-func writeStringField(b *strings.Builder, name string, v *string) {
+// writeField writes ", name: value" when v is set, and nothing when it is nil.
+func writeField[T string | int | int64](b *strings.Builder, name string, v *T) {
 	if v != nil {
-		b.WriteString(", ")
-		b.WriteString(name)
-		b.WriteString(": ")
-		b.WriteString(*v)
-	}
-}
-
-func writeIntField(b *strings.Builder, name string, v *int) {
-	if v != nil {
-		b.WriteString(", ")
-		b.WriteString(name)
-		b.WriteString(": ")
-		b.WriteString(strconv.Itoa(*v))
-	}
-}
-
-func writeInt64Field(b *strings.Builder, name string, v *int64) {
-	if v != nil {
-		b.WriteString(", ")
-		b.WriteString(name)
-		b.WriteString(": ")
-		b.WriteString(strconv.FormatInt(*v, 10))
+		fmt.Fprintf(b, ", %s: %v", name, *v)
 	}
 }
 

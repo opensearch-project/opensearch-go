@@ -107,7 +107,7 @@ Multi-search (`MSearch`, `MSearchTemplate`) and scroll (`Scroll.Get`) operations
 
 ### Write Operations
 
-Index, Create, Update, and Delete operations return a `*ShardFailureError` when the primary shard succeeds but replica shards fail. The `Operation` field identifies which write operation was performed. The document ID field is `ID`:
+Index, Create, Update, and Delete operations return a `*ShardFailureError` when the primary shard succeeds but replica shards fail. The `Operation` field identifies which write operation was performed, and `Failures` holds each replica failure the server reported, with its index, shard, node and reason. The document ID field is `ID`:
 
 ```go
 resp, err := client.Doc.Index(ctx, opensearchapi.IndexReq{
@@ -120,6 +120,9 @@ for _, sub := range opensearchapi.Errors(err) {
     case *opensearchapi.ShardFailureError:
         log.Printf("%s: %d/%d shards failed (primary succeeded)",
             e.Operation, e.FailedShards, e.TotalShards)
+        for _, f := range e.Failures {
+            log.Printf("  shard %d: %s", f.Shard, f.Reason)
+        }
     default:
         return err
     }
@@ -272,15 +275,15 @@ Treat `As`/`Has` and the per-Resp helpers against the partial-failure error type
 
 ### Error Type Reference
 
-| Error Type               | Returned By                                                                                  | Key fields                                                                      |
-| ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `*PartialBulkError`      | `Bulk`, `BulkStream`                                                                         | `FailedItems []BulkRespItem`, `SucceededCount int`                              |
-| `*PartialSearchError`    | `Search`, `MSearch`, `MSearchTemplate`, `SearchTemplate`, `Scroll.Get`, `Count`, `CreatePIT` | `FailedShards int`, `TotalShards int`, `Failures` (per-shard slice; type below) |
-| `*ShardFailureError`     | `Index`, `Document.Create`, `Document.Delete`, `Update`                                      | `Operation string`, `FailedShards int`, `TotalShards int`                       |
-| `*MultiSearchItemError`  | `MSearch`, `MSearchTemplate` (per-sub-response error inspection)                             | `Items []MultiSearchItemFailure`, `SucceededCount int`                          |
-| `*PartialPITDeleteError` | `PointInTimeClient.Delete`, `PointInTimeClient.DeleteAll`                                    | `Failed []PITDeleted`, `SucceededCount int`                                     |
-| `*MSearchErrors`         | `MSearch` when 2+ wrappers fire                                                              | `Unwrap() []error` (multi-error contract)                                       |
-| `*MSearchTemplateErrors` | `MSearchTemplate` when 2+ wrappers fire                                                      | `Unwrap() []error`                                                              |
+| Error Type               | Returned By                                                                                  | Key fields                                                                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `*PartialBulkError`      | `Bulk`, `BulkStream`                                                                         | `FailedItems []BulkRespItem`, `SucceededCount int`                                                                                    |
+| `*PartialSearchError`    | `Search`, `MSearch`, `MSearchTemplate`, `SearchTemplate`, `Scroll.Get`, `Count`, `CreatePIT` | `FailedShards int`, `TotalShards int`, `Failures` (per-shard slice; type below)                                                       |
+| `*ShardFailureError`     | `Index`, `Document.Create`, `Document.Delete`, `Update`                                      | `Operation string`, `FailedShards int`, `TotalShards int`, `Failures` (per-replica slice; same type as `PartialSearchError.Failures`) |
+| `*MultiSearchItemError`  | `MSearch`, `MSearchTemplate` (per-sub-response error inspection)                             | `Items []MultiSearchItemFailure`, `SucceededCount int`                                                                                |
+| `*PartialPITDeleteError` | `PointInTimeClient.Delete`, `PointInTimeClient.DeleteAll`                                    | `Failed []PITDeleted`, `SucceededCount int`                                                                                           |
+| `*MSearchErrors`         | `MSearch` when 2+ wrappers fire                                                              | `Unwrap() []error` (multi-error contract)                                                                                             |
+| `*MSearchTemplateErrors` | `MSearchTemplate` when 2+ wrappers fire                                                      | `Unwrap() []error`                                                                                                                    |
 
 Every single-bit error type implements the `PartialFailureError` interface and works with `errors.As`. Per-op multi-error containers (`*MSearchErrors`, ...) implement `Unwrap() []error`, so `errors.As` against any sub-error type still matches whether the response carried one or many.
 
