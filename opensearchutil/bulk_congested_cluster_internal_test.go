@@ -255,6 +255,13 @@ func TestBulkIndexerReachesASteadyState(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs for seconds of virtual time")
 	}
+	if raceEnabled {
+		// The fake cluster does the indexing for real, and the race detector makes
+		// that work about ten times slower, which takes the test past the package
+		// timeout on a small CI runner. The scheduler it drives is raced in the
+		// shorter tests.
+		t.Skip("runs real indexing work, which the race detector slows past the test timeout")
+	}
 
 	const (
 		nodes, threads, queue = 3, 6, 50
