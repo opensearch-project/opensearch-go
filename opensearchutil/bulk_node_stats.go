@@ -10,7 +10,35 @@ import (
 	"math"
 	"slices"
 	"sync/atomic"
+	"time"
 )
+
+// HoldReduction is why a node's hold window was halved; it indexes
+// [BulkTargetStats].HoldReductions.
+type HoldReduction int
+
+const (
+	// HoldReductionRejected is a 429 from the node.
+	HoldReductionRejected HoldReduction = iota
+	// HoldReductionSojourn is a buffer that waited in the bulk client, from being
+	// sealed to being sent, longer than a request to the node takes.
+	HoldReductionSojourn
+
+	numHoldReductions = 2
+)
+
+// String returns the reduction's name, as metrics label it: "rejected" or
+// "sojourn".
+func (r HoldReduction) String() string {
+	switch r {
+	case HoldReductionRejected:
+		return "rejected"
+	case HoldReductionSojourn:
+		return "sojourn"
+	default:
+		return unknownName
+	}
+}
 
 // BulkTargetStats is the bulk client's reading of one node it writes to. It is what
 // [BulkIndexerStats.TargetWindow], [BulkIndexerStats.BufferSize] and
@@ -30,6 +58,53 @@ type BulkTargetStats struct {
 	// HeldBytes is everything the bulk client holds for the node: open buffers, queued
 	// buffers and requests out (GAUGE, bytes).
 	HeldBytes uint64
+	// HoldWindow is the most the bulk client lets itself hold for the node before
+	// Add waits for the node to drain some of it: its congestion window on held
+	// bytes, which a 429, or buffers queued longer than a request to the node takes,
+	// halves (GAUGE, bytes). It is MaxMemoryBytes until the node reports its write
+	// pool, then starts at two full buffers for each request the node may have
+	// out and grows from there.
+	HoldWindow uint64
+	// HoldReductions counts the times the node's hold window was halved, by cause:
+	// HoldReductions[HoldReductionRejected] for a 429 from the node, and
+	// HoldReductions[HoldReductionSojourn] for a buffer that waited in the bulk
+	// client longer than a request to the node takes (COUNTER, reductions). Sojourn
+	// reductions that keep coming say the bulk client is taking documents for the
+	// node faster than it drains them.
+	HoldReductions [numHoldReductions]uint64
+	// NumBlockedAdds counts the Add calls that waited for the node's hold window
+	// (COUNTER, calls). It is a part of BulkIndexerStats.NumNodeBlockedAdds.
+	NumBlockedAdds uint64
+	// BlockedAddDuration is the total time the Add calls in NumBlockedAdds waited
+	// (COUNTER, as a time.Duration). It is a part of
+	// BulkIndexerStats.NodeBlockedAddDuration.
+	BlockedAddDuration time.Duration
+	// NumRequests counts the buffers sent to the node (COUNTER, requests). Retries
+	// of a buffer are not counted again.
+	NumRequests uint64
+	// SojournDuration is the total time the node's buffers waited in the bulk
+	// client, from being sealed to being sent (COUNTER, as a time.Duration). Divided by
+	// NumRequests it is the mean time a full buffer queues here: the client side of
+	// the node's latency.
+	SojournDuration time.Duration
+
+	// RequestLimit is the most requests the node may have out at once, 0 for no
+	// limit (GAUGE, requests): two at the node for each of its WriteThreads, over
+	// ServerShare.
+	RequestLimit uint64
+	// ServerShare is the share of a request's time it spends at the node, from the
+	// took of its responses (GAUGE, ratio). It is 1 when the wire costs nothing,
+	// no less than 1/16 however long the wire takes, and 0 until a response has
+	// said.
+	ServerShare float64
+	// WriteThreads is the size of the node's write thread pool as the node reports
+	// it, 0 until it does (GAUGE, threads).
+	WriteThreads uint64
+	// WindowBytes is the node's byte window, the most the bulk client will have out
+	// to it, in bytes, which Window gives as a fraction of its ceiling (GAUGE,
+	// bytes).
+	WindowBytes uint64
+
 	// NumRejections counts the node's requests answered with a 429 (COUNTER,
 	// requests).
 	NumRejections uint64
@@ -51,6 +126,17 @@ type nodeAtomicStats struct {
 	inflight, queued, flightBytes atomic.Int64
 	rejections                    atomic.Uint64
 	window, bufferSize, slowdown  atomic.Uint64
+
+	holdWindow     atomic.Int64
+	holdReductions [numHoldReductions]atomic.Uint64
+	windowBytes    atomic.Int64
+	requestLimit   atomic.Int64
+	writeThreads   atomic.Int64
+	serverShare    atomic.Uint64
+	blockedAdds    atomic.Uint64
+	blockedNanos   atomic.Uint64
+	requests       atomic.Uint64
+	sojournNanos   atomic.Uint64
 }
 
 // storeStats copies the node's fields into its atomic statistics. It must be
@@ -59,6 +145,15 @@ func (ns *nodeState) storeStats() {
 	ns.stats.inflight.Store(int64(ns.inflight))
 	ns.stats.queued.Store(int64(ns.queued))
 	ns.stats.flightBytes.Store(ns.flightBytes)
+	if ns.hold != nil {
+		ns.stats.holdWindow.Store(ns.hold.cwnd)
+	}
+	if ns.windowBytes != nil {
+		ns.stats.windowBytes.Store(int64(ns.windowBytes.Size()))
+	}
+	ns.stats.requestLimit.Store(int64(ns.nodeReqLimit()))
+	ns.stats.writeThreads.Store(int64(max(ns.node.pool().MaxWindow, 0)))
+	ns.stats.serverShare.Store(math.Float64bits(ns.serverShare))
 	ns.stats.window.Store(math.Float64bits(ns.windowBytes.SizeRatio()))
 	ns.stats.bufferSize.Store(math.Float64bits(ns.bufferFrac))
 	ns.stats.slowdown.Store(math.Float64bits(ns.slowdown))
@@ -68,14 +163,27 @@ func (ns *nodeState) storeStats() {
 func (ns *nodeState) loadStats() BulkTargetStats {
 	return BulkTargetStats{
 		Name:             ns.name,
-		InFlightRequests: uint64(max(ns.stats.inflight.Load(), 0)),
-		InFlightBytes:    uint64(max(ns.stats.flightBytes.Load(), 0)),
-		QueuedBuffers:    uint64(max(ns.stats.queued.Load(), 0)),
-		HeldBytes:        uint64(max(ns.held.Load(), 0)),
-		NumRejections:    ns.stats.rejections.Load(),
-		Window:           math.Float64frombits(ns.stats.window.Load()),
-		BufferSize:       math.Float64frombits(ns.stats.bufferSize.Load()),
-		Slowdown:         math.Float64frombits(ns.stats.slowdown.Load()),
+		InFlightRequests: nonNegative(ns.stats.inflight.Load()),
+		InFlightBytes:    nonNegative(ns.stats.flightBytes.Load()),
+		QueuedBuffers:    nonNegative(ns.stats.queued.Load()),
+		HeldBytes:        nonNegative(ns.held.Load()),
+		HoldWindow:       nonNegative(ns.stats.holdWindow.Load()),
+		HoldReductions: [numHoldReductions]uint64{
+			ns.stats.holdReductions[HoldReductionRejected].Load(),
+			ns.stats.holdReductions[HoldReductionSojourn].Load(),
+		},
+		NumBlockedAdds:     ns.stats.blockedAdds.Load(),
+		BlockedAddDuration: time.Duration(ns.stats.blockedNanos.Load()), //nolint:gosec // a duration fits int64
+		NumRequests:        ns.stats.requests.Load(),
+		SojournDuration:    time.Duration(ns.stats.sojournNanos.Load()), //nolint:gosec // a duration fits int64
+		RequestLimit:       nonNegative(ns.stats.requestLimit.Load()),
+		ServerShare:        math.Float64frombits(ns.stats.serverShare.Load()),
+		WriteThreads:       nonNegative(ns.stats.writeThreads.Load()),
+		WindowBytes:        nonNegative(ns.stats.windowBytes.Load()),
+		NumRejections:      ns.stats.rejections.Load(),
+		Window:             math.Float64frombits(ns.stats.window.Load()),
+		BufferSize:         math.Float64frombits(ns.stats.bufferSize.Load()),
+		Slowdown:           math.Float64frombits(ns.stats.slowdown.Load()),
 	}
 }
 

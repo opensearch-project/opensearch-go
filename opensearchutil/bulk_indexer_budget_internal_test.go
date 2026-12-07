@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -497,13 +498,13 @@ func TestBulkIndexerAnsweredRequestSendsQueuedBufferFirst(t *testing.T) {
 	require.Equal(t, totalItems, total)
 }
 
-// TestBulkIndexerPressureLeavesOpenABufferThatMustWaitForItsID: documents that
-// belong to no shard are sent side by side, except that a buffer holding an id an
-// earlier buffer still has out waits for that request. Add waits for memory while
-// such a buffer is the fullest and the node has a slot free. Sealing it would free
-// nothing, since it cannot go out before the earlier request is answered, and it
-// would split the batch it is becoming, so it is left open.
-func TestBulkIndexerPressureLeavesOpenABufferThatMustWaitForItsID(t *testing.T) {
+// TestBulkIndexerPressureSendsWhatAHeldIDWasAddedWith: documents that belong to no
+// shard are sent side by side, except that a document whose id an earlier request
+// still has out waits for that request. Only that document waits: the documents
+// added with it fill a buffer that may go out at once. When Add waits for memory
+// that buffer is sealed and sent, and the held document stays open, since sealing
+// it would free nothing before the earlier request is answered.
+func TestBulkIndexerPressureSendsWhatAHeldIDWasAddedWith(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -547,8 +548,8 @@ func TestBulkIndexerPressureLeavesOpenABufferThatMustWaitForItsID(t *testing.T) 
 	indexer.sched.Unlock()
 	receive(t, server.entered)
 
-	// The second buffer takes the id again, which makes it wait for the first,
-	// and the filler.
+	// The id again, which waits for the first request alone, and the filler,
+	// which does not.
 	require.NoError(t, bi.Add(t.Context(), item("doc-0000", 1001)))
 	for i := range filler {
 		require.NoError(t, bi.Add(t.Context(), item(fmt.Sprintf("doc-%04d", i+1), 1002+i)))
@@ -558,12 +559,17 @@ func TestBulkIndexerPressureLeavesOpenABufferThatMustWaitForItsID(t *testing.T) 
 	go func() { added <- bi.Add(t.Context(), item("doc-9999", 1100)) }()
 	receive(t, blocked)
 
+	receive(t, server.entered) // The filler, sent for memory on the free slot.
+	require.Equal(t, uint64(1), bi.Stats().NumPressureFlushes, "the buffer that can go out is sent")
+
 	indexer.sched.Lock()
 	for _, b := range indexer.sched.sealed {
 		require.True(t, b.ready(), "a buffer that must wait for an earlier request with its id is left open")
 	}
+	require.NotNil(t, first.follower, "the repeated id waits for the first request")
+	require.False(t, first.follower.sealed, "and is not sealed while it waits")
+	require.Len(t, first.follower.items, 1, "it waits alone")
 	indexer.sched.Unlock()
-	require.Zero(t, bi.Stats().NumPressureFlushes, "no buffer that can go out at once is open")
 
 	close(server.gate)
 	require.NoError(t, <-added)
@@ -578,4 +584,59 @@ func TestBulkIndexerPressureLeavesOpenABufferThatMustWaitForItsID(t *testing.T) 
 		}
 	}
 	require.Equal(t, []int{1000, 1001}, seqs, "the documents of one id reach the server in the order they were added")
+}
+
+// TestBulkIndexerCancelEndsAnAddWaitingForANode: an Add that waits for its node's
+// hold window to admit it is refused with ErrBulkClientCanceled when the bulk client
+// is canceled, and the item fails through its OnError with the same error, as an
+// item added after Cancel does.
+func TestBulkIndexerCancelEndsAnAddWaitingForANode(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		itemBytes := docBytes("idx", "a", 1)
+		server := stalledServer()
+		cfg := fixedBatches(itemBytes, 1)
+		cfg.NumWorkers = 1
+		cfg.ShardRouter = NoShardRouter
+		cfg.MaxMemoryBytes = int(itemBytes) * 100
+		bi := newBulkClient(t, server, cfg)
+		indexer := bi.(*bulkClient)
+
+		// One request is out and the next buffer waits for it, so that the node's
+		// shard has a sealed buffer waiting and is held to the node's hold window.
+		addDoc(t, bi, "idx", "a", 1)
+		receive(t, server.entered)
+		addDoc(t, bi, "idx", "b", 2)
+		synctest.Wait()
+
+		indexer.sched.Lock()
+		indexer.sched.sink.hold.cwnd = 1
+		indexer.sched.Unlock()
+
+		var failed atomic.Pointer[error]
+		added := make(chan error, 1)
+		go func() {
+			added <- bi.Add(t.Context(), BulkIndexerItem{
+				Index: "idx", Action: actionIndex, DocumentID: "c", Body: seqBody(3),
+				OnError: func(_ context.Context, _ BulkIndexerItem, err *BulkError) {
+					var e error = err
+					failed.Store(&e)
+				},
+			})
+		}()
+		synctest.Wait()
+		requireNothingOn(t, added, "Add must wait for the node")
+		require.Equal(t, uint64(1), bi.Stats().NumNodeBlockedAdds)
+
+		bi.Cancel()
+		err := <-added
+		require.NoError(t, err, "a refused item is reported through its callback")
+		got := failed.Load()
+		require.NotNil(t, got, "the item's OnError ran")
+		require.ErrorIs(t, *got, ErrBulkClientCanceled)
+
+		close(server.gate)
+		require.NoError(t, bi.Close(t.Context()))
+	})
 }

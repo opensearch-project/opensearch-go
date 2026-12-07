@@ -42,11 +42,14 @@ const (
 	numErrorLayers = iota
 )
 
+// unknownName is the name String gives a value of an enumeration it does not know.
+const unknownName = "unknown"
+
 // String returns the name of the layer without its Layer prefix, in lower case.
 func (l ErrorLayer) String() string {
 	switch l {
 	case LayerUnknown:
-		return "unknown"
+		return unknownName
 	case LayerItem:
 		return "item"
 	case LayerRequest:
@@ -101,7 +104,7 @@ const (
 func (k ErrorKind) String() string {
 	switch k {
 	case KindUnknown:
-		return "unknown"
+		return unknownName
 	case KindRejected:
 		return "rejected"
 	case KindUnavailable:

@@ -10,8 +10,12 @@ package opensearchutil
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,4 +87,56 @@ func TestBulkIndexerFlushThatEndedStillLetsBufferReportItsError(t *testing.T) {
 
 	require.Equal(t, int64(1), reported.Load(), "the failure reaches OnUnhandledError once, as it would without the Flush")
 	require.ErrorContains(t, <-onErrors, "boom")
+}
+
+// TestBulkIndexerAddRacingCloseIsSentOrRefused: an Add that runs while Close is
+// draining either has its document sent, or returns ErrBulkClientClosed. It is never
+// failed as canceled, since nobody canceled the bulk client.
+func TestBulkIndexerAddRacingCloseIsSentOrRefused(t *testing.T) {
+	t.Parallel()
+
+	for range 50 {
+		server := newFakeServer(newFakeCluster(nil, "n0"))
+		var canceled atomic.Int64
+		bi := newBulkClient(t, server, BulkIndexerConfig{
+			ShardRouter: NoShardRouter, FlushInterval: time.Hour,
+		})
+
+		const adders = 8
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		var refused, added atomic.Int64
+		for a := range adders {
+			wg.Go(func() {
+				<-start
+				for i := 0; ; i++ {
+					err := bi.Add(t.Context(), BulkIndexerItem{
+						Index: "idx", Action: actionIndex, DocumentID: fmt.Sprintf("d-%d-%d", a, i), Body: seqBody(i),
+						OnError: func(_ context.Context, _ BulkIndexerItem, err *BulkError) {
+							if errors.Is(err, ErrBulkClientCanceled) {
+								canceled.Add(1)
+							}
+						},
+					})
+					if errors.Is(err, ErrBulkClientClosed) {
+						refused.Add(1)
+
+						return
+					}
+					added.Add(1)
+				}
+			})
+		}
+		close(start)
+		// Close once the adders have added some documents, so that Adds run on both
+		// sides of it.
+		for added.Load() < adders {
+			runtime.Gosched()
+		}
+		require.NoError(t, bi.Close(t.Context()))
+		wg.Wait()
+
+		require.Zero(t, canceled.Load(), "an Add that races Close is not failed as canceled")
+		require.EqualValues(t, adders, refused.Load())
+	}
 }

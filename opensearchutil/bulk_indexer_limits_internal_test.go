@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -259,4 +260,218 @@ func TestBulkIndexerForgetsIdleShards(t *testing.T) {
 
 	require.Equal(t, 2, count(), "the old index's shards are forgotten and the new one's, in use, are not")
 	require.NoError(t, bi.Close(t.Context()))
+}
+
+// addOnNode adds n documents of index "idx" whose shards live on node, each on a
+// shard of its own, so that no two of them wait for each other's request.
+func addOnNode(t *testing.T, bi BulkIndexer, cluster *fakeCluster, node string, n int) {
+	t.Helper()
+
+	for i, id := range idsOnNode(t, cluster, "idx", node, n) {
+		addDoc(t, bi, "idx", id, i)
+	}
+}
+
+// sentTo is how many of the server's requests went to node.
+func sentTo(server *fakeServer, node string) int {
+	n := 0
+	for _, r := range server.requests() {
+		if r.node == node {
+			n++
+		}
+	}
+
+	return n
+}
+
+// TestBulkIndexerSlowNodeLeavesWorkersForTheOthers: NumWorkers caps the requests
+// out across every node. A request is counted against it only once it is sent, and
+// one node never takes every request NumWorkers allows while another has work, so
+// a node that stops answering does not stop the others. A buffer that waits for a
+// request slot stays queued, and is not counted as out.
+func TestBulkIndexerSlowNodeLeavesWorkersForTheOthers(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster(map[string]ShardMap{"idx": DefaultShardMap(16)}, "n0", "n1")
+	server := newFakeServer(cluster)
+	hold := make(chan struct{})
+	server.advance = func(req sentRequest) {
+		if req.node == "n0" {
+			<-hold
+		}
+	}
+
+	cfg := fixedBatches(docBytes("idx", "n0-0000", 1), 1)
+	cfg.NumWorkers = 4
+	bi := newBulkClient(t, server, cfg)
+
+	addOnNode(t, bi, cluster, "n0", 6)
+	require.Eventually(t, func() bool { return sentTo(server, "n0") == 3 }, 10*time.Second, time.Millisecond,
+		"n0 takes all but one of the requests NumWorkers allows")
+	require.Equal(t, uint64(3), bi.Stats().InFlightRequests)
+	require.Equal(t, uint64(3), bi.Stats().QueuedBuffers, "what waits for a slot is queued, not out")
+
+	addOnNode(t, bi, cluster, "n1", 4)
+	require.Eventually(t, func() bool { return sentTo(server, "n1") == 4 }, 10*time.Second, time.Millisecond,
+		"n1 is served through the slot n0 cannot take, while n0 does not answer")
+	require.Equal(t, 3, sentTo(server, "n0"))
+
+	close(hold)
+	require.NoError(t, bi.Close(t.Context()))
+	require.Len(t, server.requests(), 10)
+}
+
+// TestBulkIndexerNodesShareNumWorkers: when NumWorkers is short of what is queued,
+// the nodes are given requests in turn, the one with the fewest out first, and not
+// in the order their buffers were sealed.
+func TestBulkIndexerNodesShareNumWorkers(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster(map[string]ShardMap{"idx": DefaultShardMap(16)}, "n0", "n1")
+	server := newFakeServer(cluster)
+	server.gate = make(chan struct{})
+	server.entered = make(chan string, 16)
+
+	cfg := fixedBatches(docBytes("idx", "n0-0000", 1), 1)
+	cfg.NumWorkers = 4
+	bi := newBulkClient(t, server, cfg)
+	indexer := bi.(*bulkClient)
+
+	n0, n1 := idsOnNode(t, cluster, "idx", "n0", 5), idsOnNode(t, cluster, "idx", "n1", 5)
+
+	// One request to each node takes two of the four slots.
+	addDoc(t, bi, "idx", n0[0], 0)
+	addDoc(t, bi, "idx", n1[0], 0)
+	receive(t, server.entered)
+	receive(t, server.entered)
+
+	// Every buffer for n0 is sealed before any for n1, and they are queued
+	// together.
+	indexer.sched.Lock()
+	indexer.sched.stopped = true
+	indexer.sched.Unlock()
+	for i, id := range n0[1:] {
+		addDoc(t, bi, "idx", id, i+1)
+	}
+	for i, id := range n1[1:] {
+		addDoc(t, bi, "idx", id, i+1)
+	}
+	indexer.sched.Lock()
+	indexer.sched.stopped = false
+	indexer.sched.pump()
+	indexer.sched.Unlock()
+
+	receive(t, server.entered)
+	receive(t, server.entered)
+	require.Equal(t, 2, sentTo(server, "n0"))
+	require.Equal(t, 2, sentTo(server, "n1"), "n1 is given its turn although n0's buffers were sealed first")
+
+	close(server.gate)
+	require.NoError(t, bi.Close(t.Context()))
+	require.Len(t, server.requests(), 10)
+}
+
+// idsOnNode returns n ids of documents of index whose shards live on node, each
+// on a shard of its own.
+func idsOnNode(t *testing.T, cluster *fakeCluster, index, node string, n int) []string {
+	t.Helper()
+
+	ids := make([]string, 0, n)
+	seen := map[int]struct{}{}
+	for i := 0; len(ids) < n; i++ {
+		require.Less(t, i, 100_000, "the index has fewer than %d shards on %q", n, node)
+		id := fmt.Sprintf("%s-%04d", node, i)
+		target, ok := lookupOne(cluster, index, id)
+		require.True(t, ok)
+		if _, dup := seen[target.Shard]; dup || target.Node.Name != node {
+			continue
+		}
+		seen[target.Shard] = struct{}{}
+		ids = append(ids, id)
+	}
+
+	return ids
+}
+
+// TestBulkIndexerByteWindowDoesNotLetSmallBuffersOvertakeALargeOne: a buffer that
+// does not fit its node's byte window waits for the requests out to be answered.
+// Smaller buffers for the same node, sealed after it, wait behind it rather than go
+// out in the room it is waiting for: otherwise a stream of them could keep the node
+// from ever being free enough for it. When Add waits for memory, no buffer for that
+// node is sealed early to overtake it either.
+func TestBulkIndexerByteWindowDoesNotLetSmallBuffersOvertakeALargeOne(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		cluster := newFakeCluster(map[string]ShardMap{"big": DefaultShardMap(4)}, "n0")
+		cluster.setWindow(8, false)
+		server := newFakeServer(cluster)
+		server.gate = make(chan struct{})
+		server.entered = make(chan string, 8)
+
+		ids := make([][]string, 4)
+		for shard := range ids {
+			ids[shard] = idsOnShard(t, cluster, "big", shard, 4)
+		}
+		// The large buffer is shard 1's four documents; the window has room for them
+		// alone, and a buffer is sealed when it holds them.
+		var large int64
+		for i, id := range ids[1] {
+			large += docBytes("big", id, 100+i)
+		}
+		bi := newBulkClient(t, server, BulkIndexerConfig{
+			FlushBytes:    int(large),
+			TargetBytes:   int(large),
+			FlushInterval: time.Hour,
+			Sizing:        BulkSizing{Shard: ShardFixed, Target: TargetFixed},
+		})
+		indexer := bi.(*bulkClient)
+
+		add := func(shard, n, seq int) {
+			for i, id := range ids[shard][:n] {
+				addDoc(t, bi, "big", id, seq+i)
+			}
+		}
+		seal := func(shard int) {
+			indexer.sched.Lock()
+			defer indexer.sched.Unlock()
+			indexer.sched.seal(indexer.sched.shards[shardKey{index: "big", shard: shard}].open, flushRequested, t.Context())
+		}
+
+		// Shard 0 sends a small request, which holds part of the window.
+		add(0, 1, 0)
+		seal(0)
+		receive(t, server.entered)
+
+		// Shard 1 fills its buffer, which does not fit beside it, and shard 2 seals
+		// one document, which would.
+		add(1, 4, 100)
+		add(2, 1, 200)
+		seal(2)
+
+		indexer.sched.Lock()
+		queued := len(indexer.sched.sealed)
+		indexer.sched.Unlock()
+		require.Equal(t, 2, queued, "the large buffer and the small one behind it are both held")
+		requireNothingOn(t, server.entered, "the small buffer must not overtake the large one")
+
+		// Shard 3 holds an open buffer of one; pressure on memory must not send it.
+		add(3, 1, 300)
+		indexer.sched.Lock()
+		indexer.sched.pump()
+		indexer.sched.sealFullest()
+		opens := len(indexer.sched.nodes["n0"].opens)
+		indexer.sched.Unlock()
+		require.Equal(t, 1, opens, "nothing is sealed early for a node a large buffer is waiting on")
+
+		server.gate <- struct{}{} // Shard 0's request is answered, and the large buffer goes.
+		receive(t, server.entered)
+		reqs := server.requests()
+		require.Len(t, reqs, 2)
+		require.Len(t, reqs[1].actions, 4, "the large buffer goes first")
+
+		close(server.gate)
+		require.NoError(t, bi.Close(t.Context()))
+		require.Len(t, server.requests(), 4)
+	})
 }
