@@ -88,6 +88,12 @@ type BulkRequestEvent struct {
 	// Duration is the time from sending the request until it returned.
 	Duration time.Duration
 
+	// Queued is the time the request's buffer waited in the bulk client, from
+	// being sealed to its first attempt being sent: the part of an item's
+	// latency the cluster does not see. It is 0 for a retry, so that a buffer's
+	// wait is counted once.
+	Queued time.Duration
+
 	// StatusCode is the HTTP status of the response, or 0 when none arrived.
 	StatusCode int
 

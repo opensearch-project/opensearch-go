@@ -19,6 +19,20 @@ Every enum-valued query parameter is a defined type, such as `type Refresh strin
 
 What the client sends does not change, with one exception: cat help no longer sends `format=json`, because the cat help operation has no `format` parameter.
 
+## `NumWorkers` caps only the requests out to every node together
+
+`opensearchutil.BulkIndexerConfig.NumWorkers` limits the bulk requests outstanding at once across all nodes, and the default, 0, sets no cap. It no longer caps each node. Each node has a request limit of its own, from the size of its write thread pool; see [The node request limit](guides/indexing-bulk_indexer.md#the-node-request-limit). A node that has not reported its write pool size has no limit.
+
+| Setting         | Before (5.x)                                                       | After (6.0)                                                   |
+| --------------- | ------------------------------------------------------------------ | ------------------------------------------------------------- |
+| `NumWorkers: 0` | no cap across nodes, each node capped at `GOMAXPROCS`              | no cap across nodes, each node held to its node request limit |
+| `NumWorkers: 8` | 8 requests out at once across all nodes, and at most 8 to any node | 8 requests out at once across all nodes                       |
+| `NumWorkers: 1` | one request at a time                                              | one request at a time                                         |
+
+`InFlightRequests` counts the requests out to a node. A buffer waiting for a request slot stays queued and is counted in `QueuedBuffers`, not in `InFlightRequests`.
+
+If you set `NumWorkers` to keep one node from taking too many requests, the node request limit now does that from what the node reports, and you can usually leave `NumWorkers` at 0. Set it only to bound the requests out to the whole cluster.
+
 ## Terms queries and aggregation buckets carry a map of open keys
 
 `CommonQueryDSLTermsQuery` has a `Fields` map, keyed by field name, for the field a `terms` query matches. The bucket and single-bucket aggregate types, such as `CommonAggregationsStringTermsBucket`, `CommonAggregationsDateHistogramBucket` and `CommonAggregationsMultiBucketBase`, have an `Aggregations` map for the sub-aggregations a response nests in each bucket. Each of these types has its own `MarshalJSON` and `UnmarshalJSON`, which write the map next to the fixed properties and fill it on decode.

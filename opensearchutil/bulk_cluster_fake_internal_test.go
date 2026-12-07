@@ -124,16 +124,21 @@ func (c *fakeCluster) setPlacement(place func(index string, shard int) string) {
 	c.mu.place = place
 }
 
-// setWindow gives every listed node a write pool window, and reports each node as
-// refusing writes when writeOverloaded is set.
+// setWindow gives every listed node a write pool of window threads, with the
+// transport's window at all of them, and reports each node as refusing writes when
+// writeOverloaded is set.
 func (c *fakeCluster) setWindow(window int, writeOverloaded bool) {
+	c.setPool(opensearchtransport.PoolWindow{Window: window, MaxWindow: window, Overloaded: writeOverloaded})
+}
+
+// setPool has every listed node report pool as its write pool: Window is the
+// transport's window and MaxWindow the pool's size, its threads.
+func (c *fakeCluster) setPool(pool opensearchtransport.PoolWindow) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	for i := range c.mu.nodes {
-		c.mu.nodes[i].Pool = func() opensearchtransport.PoolWindow {
-			return opensearchtransport.PoolWindow{Window: window, MaxWindow: window, Overloaded: writeOverloaded}
-		}
+		c.mu.nodes[i].Pool = func() opensearchtransport.PoolWindow { return pool }
 	}
 }
 

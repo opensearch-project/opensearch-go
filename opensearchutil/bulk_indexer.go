@@ -231,13 +231,18 @@ type BulkIndexer interface {
 // BulkIndexerConfig represents configuration of the bulk client.
 type BulkIndexerConfig struct {
 	// NumWorkers caps the number of bulk requests the bulk client may have outstanding
-	// at once, across all nodes, and to any one node. The default, 0, sets no cap
-	// across nodes and caps each node at GOMAXPROCS. Beyond that a shard has one
-	// request out at a time, and a 429 from a node shrinks the bytes the bulk client may
-	// have out to it; see Sizing. The write pool window the transport tracks for a
-	// node chooses where documents that belong to no shard go, and caps nothing. A
-	// cap of 1 sends one request at a time, and runs callbacks on one goroutine at
-	// a time.
+	// at once, across all nodes. The default, 0, sets no cap. While the cluster has
+	// more than one node, one node may have at most NumWorkers-1 of them, so that a
+	// node that stops answering leaves a request for the others, and when the cap is
+	// short of what is queued, the nodes are given requests in turn, the node with
+	// the fewest out first. A cap of 1 sends one request at a time, and runs
+	// callbacks on one goroutine at a time.
+	//
+	// Nothing ties requests to the local CPUs: a request out waits on the network and
+	// the cluster, not on a CPU here. Each node has a request limit of its own, from
+	// the size of its write thread pool; see "The node request limit" in the bulk
+	// indexer guide. Set NumWorkers to protect something local, such as a limit on
+	// open files or a proxy in the path.
 	NumWorkers int
 
 	// FlushBytes is the largest buffer the bulk client keeps for a shard, and so the
@@ -362,6 +367,12 @@ type BulkIndexerConfig struct {
 	// stalled cluster therefore slows the caller down instead of growing the
 	// bulk client's memory. An item larger than the whole limit is let through alone.
 	//
+	// MaxMemoryBytes is the ceiling, not where the bulk client runs: within it, an
+	// Add for a node waits for the node's hold window, so a document waits behind its
+	// node's queue and not behind all the memory the limit allows. See "The
+	// hold-window controller" in the bulk indexer guide, and
+	// BulkTargetStats.HoldWindow.
+	//
 	// The limit is shared among shards. While other shards are waiting for room, a
 	// shard holds no more than an even share of it, so a shard whose requests are
 	// slow makes only the callers adding to it wait; while nobody else is waiting, a
@@ -452,6 +463,23 @@ type BulkIndexerStats struct {
 	// healthy says MaxMemoryBytes is too small for the workload; one that grows while
 	// requests stall says the limit is doing its job.
 	BlockedAddDuration time.Duration
+	// NumNodeBlockedAdds counts the Add calls that waited for their node's hold
+	// window to admit them (COUNTER, calls). It is a part of NumBlockedAdds; the
+	// rest waited for MaxMemoryBytes. Waits that are mostly for a node say the bulk
+	// client is taking documents for it as fast as it drains them, as it should
+	// once it has caught up; see BulkTargetStats.HoldWindow.
+	NumNodeBlockedAdds uint64
+	// NodeBlockedAddDuration is the total time the Add calls in NumNodeBlockedAdds
+	// waited (COUNTER, as a time.Duration). It is a part of BlockedAddDuration.
+	NodeBlockedAddDuration time.Duration
+	// SojournDuration is the total time sealed buffers waited in the bulk client,
+	// from being sealed to being sent (COUNTER, as a time.Duration). Divided by
+	// NumRequests it
+	// is near the mean time a full buffer queues here before it is sent: the
+	// client's share of an item's latency, which the cluster does not see.
+	// For the spread of the waits, rather than their mean, read
+	// BulkRequestEvent.Queued from an Observer.
+	SojournDuration time.Duration
 
 	// NumRetries counts the items sent again after an error, indexed by the
 	// ErrorKind of the error that caused it (COUNTER, items). An item retried twice
@@ -790,9 +818,6 @@ type bulkClient struct {
 	// starts from.
 	sizing resolvedSizing
 	window sched.WindowConfig
-	// slots, when the config caps NumWorkers, holds a token for each request that
-	// is out.
-	slots chan struct{}
 	// itemPool recycles the slices that carry a buffer's items to the request that
 	// sends them, and workerPool the state a request is sent with.
 	itemPool, workerPool sync.Pool
@@ -884,12 +909,28 @@ type bulkIndexerStats struct {
 	requestBytes                                  atomic.Uint64
 	numPressureFlushes                            atomic.Uint64
 	numCloseFlushes                               atomic.Uint64
+	// sojournNanos totals the time sealed buffers waited in the bulk client before
+	// they were sent.
+	sojournNanos atomic.Uint64
+	// nodeBlockedAdds counts the Adds that waited for a node's hold window. They
+	// are also in the budget's blocked count.
+	nodeBlockedAdds atomic.Uint64
+	// nodeBlockedNanos totals the time the Adds in nodeBlockedAdds waited. It is
+	// also in the budget's blocked time.
+	nodeBlockedNanos atomic.Uint64
 	// inFlightRequests, queuedBuffers and blockedShards are gauges the scheduler
 	// keeps under its lock.
 	inFlightRequests, queuedBuffers, blockedShards atomic.Int64
 	// retryBackoffItems is a gauge the workers keep around a retry's delay.
 	retryBackoffItems atomic.Int64
 	errorCounts       [numErrorLayers][numErrorKinds]atomic.Uint64
+}
+
+// nonNegative returns v as a uint64, and 0 for a negative v, for counters and
+// gauges that report a signed quantity, such as a duration or a size, that a
+// race or a clock step can leave below 0.
+func nonNegative[T ~int | ~int64](v T) uint64 {
+	return uint64(max(v, 0))
 }
 
 // storeMax raises m to v when v is larger. Once m has stopped rising it costs a load.
@@ -918,8 +959,8 @@ func (bi *bulkClient) sinceEpoch() time.Duration {
 // recordDone adds the latency of n items, totaling sum and the longest max, from
 // Add to the moment the bulk client was done with them.
 func (bi *bulkClient) recordDone(sum, maxLatency time.Duration) {
-	bi.stats.itemLatencyNanos.Add(uint64(max(sum, 0)))
-	storeMax(&bi.stats.maxItemLatencyNanos, uint64(max(maxLatency, 0)))
+	bi.stats.itemLatencyNanos.Add(nonNegative(sum))
+	storeMax(&bi.stats.maxItemLatencyNanos, nonNegative(maxLatency))
 }
 
 // NewBulkIndexer creates a new bulk client. It returns an error wrapping
@@ -1259,7 +1300,25 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 				continue
 			}
 		}
-		bi.sched.add(item, size, held, key, node, bi.orderKeyFor(item))
+		ss, ns := bi.sched.target(key, node)
+		if !bi.sched.nodeAdmits(ss, ns, held) {
+			// The node holds what its hold window allows. The item gives back the
+			// job's memory, so that it holds none of it for a node that is not
+			// draining, and waits for the node to hold less.
+			room := bi.sched.waitRoom(ns)
+			bi.sched.Unlock()
+			bi.budget.release(budgetKey, held)
+			if err := bi.waitNodeRoom(ctx, ns, room); err != nil {
+				if bi.canceled() && errors.Is(err, errBudgetStopped) {
+					return bi.refuse(ctx, item, ErrBulkClientCanceled)
+				}
+
+				return bi.addFailed(ctx, err)
+			}
+
+			continue
+		}
+		bi.sched.add(item, size, held, ss, ns, bi.orderKeyFor(item))
 		bi.sched.Unlock()
 
 		bi.stats.numAdded.Add(1)
@@ -1784,17 +1843,21 @@ func (bi *bulkClient) loadStats(dst *BulkIndexerStats) {
 		RequestDurationNanos:    bi.stats.requestDurationNanos.Load(),
 		MaxRequestDurationNanos: bi.stats.maxRequestDurationNanos.Load(),
 		RequestBytes:            bi.stats.requestBytes.Load(),
-		InFlightRequests:        uint64(max(bi.stats.inFlightRequests.Load(), 0)),
-		QueuedBuffers:           uint64(max(bi.stats.queuedBuffers.Load(), 0)),
-		BlockedShards:           uint64(max(bi.stats.blockedShards.Load(), 0)),
-		RetryBackoffItems:       uint64(max(bi.stats.retryBackoffItems.Load(), 0)),
+		InFlightRequests:        nonNegative(bi.stats.inFlightRequests.Load()),
+		QueuedBuffers:           nonNegative(bi.stats.queuedBuffers.Load()),
+		BlockedShards:           nonNegative(bi.stats.blockedShards.Load()),
+		RetryBackoffItems:       nonNegative(bi.stats.retryBackoffItems.Load()),
 
-		BufferedBytes:      uint64(max(bi.budget.inUse()-inFlight, 0)),
+		BufferedBytes:      nonNegative(bi.budget.inUse() - inFlight),
 		InFlightBytes:      uint64(inFlight),
 		NumBlockedAdds:     blocked,
 		BlockedAddDuration: blockedFor,
 
-		MaxMemoryBytes: uint64(max(bi.config.MaxMemoryBytes, 0)),
+		NumNodeBlockedAdds:     bi.stats.nodeBlockedAdds.Load(),
+		NodeBlockedAddDuration: time.Duration(bi.stats.nodeBlockedNanos.Load()), //nolint:gosec // a duration fits int64
+		SojournDuration:        time.Duration(bi.stats.sojournNanos.Load()),     //nolint:gosec // a duration fits int64
+
+		MaxMemoryBytes: nonNegative(bi.config.MaxMemoryBytes),
 		NumRejections:  bi.stats.numRejections.Load(),
 		NumTargets:     bi.stats.numNodes.Load(),
 		TargetWindow:   bi.stats.nodeWindow.load(),
@@ -1840,10 +1903,6 @@ func (bi *bulkClient) init(ctx context.Context) {
 		bi.budget.onUnblock = bi.config.OnAddBlocked
 	}
 
-	if bi.config.NumWorkers > 0 {
-		bi.slots = make(chan struct{}, bi.config.NumWorkers)
-	}
-
 	wideOpen := JobTargetStats{Min: 1, Median: 1, Mean: 1, Max: 1}
 	bi.stats.nodeWindow.store(wideOpen)
 	initial := bi.sizing.start() / bi.sizing.max
@@ -1882,6 +1941,7 @@ func (bi *bulkClient) init(ctx context.Context) {
 					Msg("BulkIndexer: auto-flushing shard buffers")
 
 				bi.sched.Lock()
+				bi.sched.countRouterNodes()
 				bi.sched.sealAllOpen(flushInterval, ctx)
 				bi.sched.Unlock()
 
@@ -1917,11 +1977,6 @@ func (bi *bulkClient) putItems(items []BulkIndexerItem) {
 func (bi *bulkClient) run(b *buffer) {
 	defer bi.wg.Done()
 
-	if bi.slots != nil {
-		bi.slots <- struct{}{}
-		defer func() { <-bi.slots }()
-	}
-
 	w := bi.workerPool.Get().(*worker)
 	w.sendBuffer(b)
 	bi.workerPool.Put(w)
@@ -1956,6 +2011,15 @@ type worker struct {
 	// node's rate from.
 	sent int64
 	busy time.Duration
+	// took totals the time the node reported, in each bulk response's took, that
+	// it spent on the requests it answered.
+	took time.Duration
+	// tookBusy totals the latency, as the bulk client saw it, of the requests
+	// counted in took. What took leaves out of it is time on the wire.
+	tookBusy time.Duration
+	// queued is how long the buffer waited in the bulk client before its first
+	// attempt was sent; see BulkRequestEvent.Queued.
+	queued time.Duration
 }
 
 // observeResponse records what the response to a bulk request says about the
@@ -1984,8 +2048,10 @@ func (w *worker) sendBuffer(b *buffer) {
 	// and again.
 	w.items = slices.Grow(w.items[:0], len(b.items))
 	w.node = b.dest
+	w.queued = b.queued
 	w.throttled, w.failed, w.served, w.tooLarge = false, false, false, 0
 	w.sent, w.busy = 0, 0
+	w.took, w.tookBusy = 0, 0
 	w.retired = nil
 
 	for _, item := range b.items {
@@ -2023,6 +2089,21 @@ func (w *worker) sendBuffer(b *buffer) {
 	whenAllIdle(bufs, func() { releaseLentBodies(lent) })
 
 	bi.sched.complete(b, makeFlushResult(w.node, w.sent, w.busy, w), err)
+}
+
+// waitNodeRoom waits for room to close, which it does when the node an Add waits
+// on holds less. The wait counts as one of Add's waits for memory, in the
+// statistics and for OnAddBlocked, and as one for the node, in the job's and the
+// node's statistics. It fails with ctx's error when ctx ends first, and with
+// errBudgetStopped when the bulk client is stopped or canceled first.
+func (bi *bulkClient) waitNodeRoom(ctx context.Context, ns *nodeState, room <-chan struct{}) error {
+	bi.stats.nodeBlockedAdds.Add(1)
+	ns.stats.blockedAdds.Add(1)
+
+	return bi.budget.wait(ctx, bi.workersDone(), room, func(waited time.Duration) {
+		bi.stats.nodeBlockedNanos.Add(nonNegative(waited))
+		ns.stats.blockedNanos.Add(nonNegative(waited))
+	})
 }
 
 // releaseLent returns the documents lent to the bulk client to their owners.
@@ -2506,10 +2587,14 @@ func (w *worker) send(ctx context.Context, attempt int) (retryBatch, error) {
 	// the time spent waiting between attempts is left out.
 	w.sent += int64(size)
 	w.busy += elapsed
-	w.bi.stats.requestDurationNanos.Add(uint64(max(elapsed, 0)))
-	storeMax(&w.bi.stats.maxRequestDurationNanos, uint64(max(elapsed, 0)))
-	w.bi.stats.requestBytes.Add(uint64(max(size, 0)))
+	w.bi.stats.requestDurationNanos.Add(nonNegative(elapsed))
+	storeMax(&w.bi.stats.maxRequestDurationNanos, nonNegative(elapsed))
+	w.bi.stats.requestBytes.Add(nonNegative(size))
 	w.observeResponse(blk, err, size)
+	if blk != nil && blk.Took >= 0 && elapsed > 0 {
+		w.took += time.Duration(blk.Took) * time.Millisecond
+		w.tookBusy += elapsed
+	}
 
 	if obs := w.bi.config.Observer; obs != nil {
 		ev := BulkRequestEvent{
@@ -2520,6 +2605,9 @@ func (w *worker) send(ctx context.Context, attempt int) (retryBatch, error) {
 			Bytes:      size,
 			Duration:   elapsed,
 			StatusCode: batchStatus(blk),
+		}
+		if attempt == 1 {
+			ev.Queued = w.queued
 		}
 		// A *PartialBulkError means the cluster answered, so the request did not fail.
 		_, isPartial := errors.AsType[*opensearchapi.PartialBulkError](err)

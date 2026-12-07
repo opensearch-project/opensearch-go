@@ -472,30 +472,12 @@ func (b *byteBudget) acquire(ctx context.Context, stop <-chan struct{}, key shar
 	}
 	b.mu.Unlock()
 
-	b.blocked.Add(1)
 	if b.onBlock != nil {
 		b.onBlock()
 	}
-
-	start := b.now()
-	defer func() {
-		waited := b.now().Sub(start)
-		b.blockedTime.Add(int64(waited))
-		if b.onUnblock != nil {
-			b.onUnblock(ctx, waited)
-		}
-	}()
-
-	var err error
-	select {
-	case <-w.ready:
+	err := b.wait(ctx, stop, w.ready, nil)
+	if err == nil {
 		return n, nil
-	case <-ctx.Done():
-		err = ctx.Err()
-	case <-stop:
-		err = errBudgetStopped
-	case <-b.halt:
-		err = errBudgetStopped
 	}
 
 	b.mu.Lock()
@@ -517,6 +499,36 @@ func (b *byteBudget) acquire(ctx context.Context, stop <-chan struct{}, key shar
 	}
 
 	return 0, err
+}
+
+// wait blocks an Add until ready closes, counting the wait in the blocked Adds
+// and their time, and reporting its length to onUnblock and to waited, when it is
+// not nil. It returns ctx's error when ctx ends first, and errBudgetStopped when
+// stop or the budget's halt closes first.
+func (b *byteBudget) wait(ctx context.Context, stop, ready <-chan struct{}, waited func(time.Duration)) error {
+	b.blocked.Add(1)
+	start := b.now()
+	defer func() {
+		d := b.now().Sub(start)
+		b.blockedTime.Add(int64(d))
+		if waited != nil {
+			waited(d)
+		}
+		if b.onUnblock != nil {
+			b.onUnblock(ctx, d)
+		}
+	}()
+
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-stop:
+		return errBudgetStopped
+	case <-b.halt:
+		return errBudgetStopped
+	}
 }
 
 // release gives n bytes of the shard key back and wakes the waiters that now fit.
