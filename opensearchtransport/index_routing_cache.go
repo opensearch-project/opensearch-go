@@ -7,8 +7,10 @@
 package opensearchtransport
 
 import (
+	"cmp"
 	"maps"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +38,15 @@ const (
 	// With decay=0.999, steady state at 100 req/s converges to ~100k.
 	// Threshold of 500 means fan-out grows by 1 per ~500 concurrent-equivalent requests.
 	defaultFanOutPerRequest float64 = 500
+
+	// defaultPatternMatchBudget caps the glob matches one discovery cycle
+	// spends resolving pattern keys (see [indexCache.resolvePatterns]); each
+	// resolved glob costs one match per index in the cycle's shard placement.
+	// One match costs ~14 ns, so the cap is ~14 ms of discovery-goroutine CPU
+	// per cycle: about 100 globs on a 10k-index cluster. Most clients send a
+	// handful of patterns and never reach it; globs it cannot fit keep
+	// rendezvous routing until the next cycle.
+	defaultPatternMatchBudget = 1_000_000
 )
 
 // indexCache maps index names to their routing entries. Entries are
@@ -70,6 +81,10 @@ type indexCache struct {
 
 	// Adaptive max_concurrent_shard_requests limits.
 	adaptiveConcurrency adaptiveConcurrencyConfig
+
+	// patternMatchBudget caps the glob matches one discovery cycle spends
+	// resolving pattern keys (see [defaultPatternMatchBudget]).
+	patternMatchBudget int
 }
 
 // indexEntry is the per-index routing state.
@@ -184,6 +199,7 @@ func newIndexCache(cfg indexCacheConfig) *indexCache {
 		fanOutPerReq:        cfg.fanOutPerReq,
 		features:            cfg.features,
 		adaptiveConcurrency: cfg.adaptiveConcurrency,
+		patternMatchBudget:  defaultPatternMatchBudget,
 	}
 	c.entries.Store(new(sync.Map))
 
@@ -343,13 +359,17 @@ func (cache *indexCache) updateFromDiscovery(shardPlacement map[string]*indexSha
 	m := cache.entries.Load()
 	var liveCount int64
 
+	resolved := cache.resolvePatterns(m, shardPlacement)
+
 	m.Range(func(key, value any) bool {
 		indexName := key.(string)
 		entry := value.(*indexEntry)
 
 		// Update shard placement if data is available.
 		if shardPlacement != nil {
-			if placement, ok := shardPlacement[indexName]; ok {
+			if isIndexPattern(indexName) {
+				entry.storePattern(resolved[indexName])
+			} else if placement, ok := shardPlacement[indexName]; ok {
 				nodes := placement.Nodes
 				entry.shardNodeCount.Store(int32(len(nodes))) //nolint:gosec // Node count bounded by cluster size.
 				entry.shardNodeNames.Store(&nodes)
@@ -405,6 +425,65 @@ func (cache *indexCache) updateFromDiscovery(shardPlacement map[string]*indexSha
 		// to reclaim internal hash table memory retained after deletes.
 		cache.compactEntries(m, liveCount)
 	}
+}
+
+// resolvePatterns resolves the cache's pattern keys against shardPlacement,
+// busiest first (by request decay, then key), spending at most
+// patternMatchBudget glob matches per cycle. A pattern with a '*' costs one
+// match per index in shardPlacement and is skipped when it would exceed what
+// is left of the budget; a comma list of exact names resolves by direct lookup
+// and costs none, so it always resolves. Patterns left out keep rendezvous
+// routing for the cycle. Returns nil when pattern routing is off or nothing is
+// to resolve.
+func (cache *indexCache) resolvePatterns(m *sync.Map, shardPlacement map[string]*indexShardPlacement) map[string]map[string]*shardNodeInfo {
+	if shardPlacement == nil || !cache.features.patternRoutingEnabled() {
+		return nil
+	}
+
+	type patternEntry struct {
+		key   string
+		decay float64
+	}
+	var patterns []patternEntry
+	m.Range(func(key, value any) bool {
+		if k := key.(string); isIndexPattern(k) {
+			patterns = append(patterns, patternEntry{k, value.(*indexEntry).requestDecay.load()})
+		}
+		return true
+	})
+	if len(patterns) == 0 {
+		return nil
+	}
+	// Break decay ties by key so the same patterns win the budget every cycle.
+	slices.SortFunc(patterns, func(a, b patternEntry) int {
+		return cmp.Or(cmp.Compare(b.decay, a.decay), cmp.Compare(a.key, b.key))
+	})
+
+	resolved := make(map[string]map[string]*shardNodeInfo, len(patterns))
+	left := cache.patternMatchBudget
+	for _, p := range patterns {
+		cost := patternScanCost(p.key, len(shardPlacement))
+		if cost > left {
+			continue
+		}
+		left -= cost
+		if nodes, ok := resolveIndexPattern(p.key, shardPlacement); ok {
+			resolved[p.key] = nodes
+		}
+	}
+	return resolved
+}
+
+// storePattern records a pattern entry's resolution for this cycle. A nil
+// nodes map (pattern not resolved) clears the entry back to rendezvous routing.
+func (entry *indexEntry) storePattern(nodes map[string]*shardNodeInfo) {
+	if nodes == nil {
+		entry.shardNodeCount.Store(0)
+		entry.shardNodeNames.Store(nil)
+		return
+	}
+	entry.shardNodeCount.Store(int32(len(nodes))) //nolint:gosec // Node count bounded by cluster size.
+	entry.shardNodeNames.Store(&nodes)
 }
 
 // mergeShardMap updates the cached per-shard placement map from a fresh
@@ -526,22 +605,15 @@ func carriesForward(old, next map[int]*shardNodes) bool {
 	return false
 }
 
-// shardNodeNameSet returns the set of node names hosting shards for an index,
-// or nil if unknown. Used by rendezvousTopK for shard-aware partitioning.
-func (entry *indexEntry) shardNodeNameSet() map[string]struct{} {
+// shardNodePlacement returns the per-node shard placement for an index, or
+// nil if unknown. The map is shared and must not be modified. Used by
+// rendezvousTopK for shard-aware partitioning.
+func (entry *indexEntry) shardNodePlacement() map[string]*shardNodeInfo {
 	p := entry.shardNodeNames.Load()
 	if p == nil {
 		return nil
 	}
-	m := *p
-	if len(m) == 0 {
-		return nil
-	}
-	set := make(map[string]struct{}, len(m))
-	for name := range m {
-		set[name] = struct{}{}
-	}
-	return set
+	return *p
 }
 
 // shardNodeInfoFor returns the shard info for a specific node on this index,
@@ -670,10 +742,11 @@ func (cache *indexCache) snapshot() RouterSnapshot {
 		entry := value.(*indexEntry)
 
 		state := IndexRouterState{
-			Name:        indexName,
-			FanOut:      int(entry.fanOut.Load()),
-			ShardNodes:  int(entry.shardNodeCount.Load()),
-			RequestRate: entry.requestDecay.load(),
+			Name:         indexName,
+			IndexPattern: isIndexPattern(indexName),
+			FanOut:       int(entry.fanOut.Load()),
+			ShardNodes:   int(entry.shardNodeCount.Load()),
+			RequestRate:  entry.requestDecay.load(),
 		}
 
 		if idleNano := entry.idleSince.Load(); idleNano != 0 {

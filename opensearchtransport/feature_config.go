@@ -21,8 +21,10 @@ const (
 	// flags; other items are key=value pairs (URL-encoded).
 	//
 	// Bitfield flags:
-	//   -shard_exact   Disable murmur3 shard-exact routing
-	//   +shard_exact   Explicitly re-enable (overrides programmatic disable)
+	//   -shard_exact     Disable murmur3 shard-exact routing
+	//   -pattern_routing Disable shard-aware routing for wildcard and
+	//                    comma-list index targets
+	//   +shard_exact     Explicitly re-enable (overrides programmatic disable)
 	//
 	// Example: OPENSEARCH_GO_ROUTING_CONFIG=-shard_exact
 	envRoutingConfig = envvars.RoutingConfig
@@ -101,6 +103,11 @@ const (
 	// When set, the transport does not derive the shard fan-out limit
 	// from the connection's search pool congestion window.
 	routingSkipAdaptiveConcurrency
+
+	// routingSkipPatternRouting disables shard-aware coordinator choice for
+	// wildcard and comma-list index targets. When set, those requests use
+	// rendezvous hashing over all candidates, as for an unknown index.
+	routingSkipPatternRouting
 )
 
 // shardExactEnabled returns true when murmur3 shard-exact routing is active.
@@ -114,12 +121,19 @@ func (f routingFeatures) adaptiveConcurrencyEnabled() bool {
 	return f&routingSkipAdaptiveConcurrency == 0
 }
 
+// patternRoutingEnabled returns true when wildcard and comma-list index
+// targets are resolved against shard placement.
+func (f routingFeatures) patternRoutingEnabled() bool {
+	return f&routingSkipPatternRouting == 0
+}
+
 // routingFlagNames maps flag name strings to their bit constants.
 //
 //nolint:gochecknoglobals // Package-level constant map for config parsing.
 var routingFlagNames = map[string]routingFeatures{
-	"shard_exact":   routingSkipShardExact,
-	"adaptive_mcsr": routingSkipAdaptiveConcurrency,
+	"shard_exact":     routingSkipShardExact,
+	"adaptive_mcsr":   routingSkipAdaptiveConcurrency,
+	"pattern_routing": routingSkipPatternRouting,
 }
 
 // discoveryFeatures is a bitfield where zero-value means all discovery

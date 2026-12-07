@@ -10,6 +10,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -252,6 +253,56 @@ func BenchmarkPolicy(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			hop, err := policy.Eval(b.Context(), indexReq)
+			require.NoError(b, err)
+			require.NotNil(b, hop.Conn)
+		}
+	})
+
+	// Named index vs. pattern key on the rendezvous path, both with shard
+	// placement: the pattern entry holds summed placement from discovery.
+	for _, key := range []string{"idx-1", "idx-*", "idx-1,idx-2"} {
+		b.Run("IndexRouter_Placement/"+key, func(b *testing.B) {
+			scoredConns := []*Connection{
+				createBenchConnection("http://bench-data-1:9200", "bench-data-1", 1*time.Millisecond, 500.0, RoleData),
+				createBenchConnection("http://bench-data-2:9200", "bench-data-2", 1*time.Millisecond, 300.0, RoleData),
+				createBenchConnection("http://bench-data-3:9200", "bench-data-3", 2*time.Millisecond, 100.0, RoleData),
+			}
+			policy := newIndexRouter(indexCacheConfig{})
+			_ = policy.DiscoveryUpdate(scoredConns, nil, nil)
+
+			req := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/" + key + "/_search"}}
+			policy.cache.getOrCreate(key)
+			policy.cache.updateFromDiscovery(benchPatternPlacement(10, []string{"bench-data-1", "bench-data-2", "bench-data-3"}), 3, time.Now())
+
+			b.ReportAllocs()
+			for b.Loop() {
+				hop, err := policy.Eval(b.Context(), req)
+				require.NoError(b, err)
+				require.NotNil(b, hop.Conn)
+			}
+		})
+	}
+
+	// A broad pattern on a wide cluster: every node holds target shards, so
+	// the entry's placement map is too large for the stack.
+	b.Run("IndexRouter_Placement/idx-*_32Nodes", func(b *testing.B) {
+		names := make([]string, 32)
+		scoredConns := make([]*Connection, len(names))
+		for i := range names {
+			names[i] = "bench-data-" + strconv.Itoa(i)
+			rtt := time.Duration(500+i*50) * time.Microsecond
+			scoredConns[i] = createBenchConnection("http://"+names[i]+":9200", names[i], rtt, 100.0, RoleData)
+		}
+		policy := newIndexRouter(indexCacheConfig{})
+		_ = policy.DiscoveryUpdate(scoredConns, nil, nil)
+
+		req := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/idx-*/_search"}}
+		policy.cache.getOrCreate("idx-*")
+		policy.cache.updateFromDiscovery(benchPatternPlacement(64, names), len(names), time.Now())
+
+		b.ReportAllocs()
+		for b.Loop() {
+			hop, err := policy.Eval(b.Context(), req)
 			require.NoError(b, err)
 			require.NotNil(b, hop.Conn)
 		}
@@ -551,13 +602,13 @@ func BenchmarkRoutingPrimitives(b *testing.B) {
 
 	b.Run("RendezvousTopK_5of10_WithShardNodes", func(b *testing.B) {
 		conns := make([]*Connection, 10)
-		shardNodes := make(map[string]struct{})
+		shardNodes := make(map[string]*shardNodeInfo)
 		for i := range conns {
 			id := "bench-node-" + string(rune('a'+i))
 			rtt := time.Duration(500+i*200) * time.Microsecond
 			conns[i] = createBenchConnection("http://"+id+":9200", id, rtt, 100.0, RoleData)
 			if i < 4 { // First 4 nodes host shards
-				shardNodes[id] = struct{}{}
+				shardNodes[id] = &shardNodeInfo{Primaries: 1}
 			}
 		}
 		var jitter atomic.Int64
@@ -618,4 +669,40 @@ func BenchmarkRoutingPrimitives(b *testing.B) {
 			sortConnectionsByRTT(conns)
 		}
 	})
+}
+
+// benchPatternPlacement builds n indexes named idx-1..idx-n, each with one
+// primary and one replica spread round-robin over nodes.
+func benchPatternPlacement(n int, nodes []string) map[string]*indexShardPlacement {
+	placement := make(map[string]*indexShardPlacement, n)
+	for i := 1; i <= n; i++ {
+		placement["idx-"+strconv.Itoa(i)] = &indexShardPlacement{Nodes: map[string]*shardNodeInfo{
+			nodes[i%len(nodes)]:     {Primaries: 1},
+			nodes[(i+1)%len(nodes)]: {Replicas: 1},
+		}}
+	}
+	return placement
+}
+
+// BenchmarkUpdateFromDiscoveryPatterns measures one discovery cycle with
+// 10k indexes and a handful of pattern keys; it sizes defaultPatternMatchBudget.
+func BenchmarkUpdateFromDiscoveryPatterns(b *testing.B) {
+	nodes := []string{"n1", "n2", "n3", "n4", "n5", "n6"}
+	placement := benchPatternPlacement(10_000, nodes)
+
+	for _, patterns := range []int{0, 1, 3, 10, 100} {
+		b.Run("patterns="+strconv.Itoa(patterns), func(b *testing.B) {
+			c := newIndexCache(indexCacheConfig{})
+			for i := range patterns {
+				c.getOrCreate("idx-" + strconv.Itoa(i%10) + "*" + strconv.Itoa(i) + "*")
+			}
+			c.getOrCreate("idx-1") // a named entry alongside
+
+			b.ReportAllocs()
+			now := time.Now()
+			for b.Loop() {
+				c.updateFromDiscovery(placement, len(nodes), now)
+			}
+		})
+	}
 }

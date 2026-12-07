@@ -19,6 +19,10 @@ type RouteEvent struct {
 	// IndexName is the target index extracted from the request path.
 	IndexName string
 
+	// IndexPattern is true when IndexName is a wildcard or comma list of
+	// indexes, such as "logs-*" or "logs-1,logs-2", rather than one index.
+	IndexPattern bool
+
 	// Key is the full routing key used for rendezvous hashing.
 	// For index-level routing this is the same as IndexName.
 	// For document-level routing this is "{index}/{docID}".
@@ -294,6 +298,7 @@ func buildRouteEventInto(cs []RouteCandidate, p routeEventParams) RouteEvent {
 
 	return RouteEvent{
 		IndexName:                  p.indexName,
+		IndexPattern:               isIndexPattern(p.indexName),
 		Key:                        p.key,
 		FanOut:                     p.fanOut,
 		TotalNodes:                 p.totalNodes,
