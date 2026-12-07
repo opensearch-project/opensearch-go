@@ -513,7 +513,7 @@ func TestPatternRoutingFlagOffRestoresRendezvous(t *testing.T) {
 			off.update(placement)
 
 			require.Equal(t, "c", on.route(t, "/logs-*/_search"))
-			// Off routes exactly as an unknown index does today.
+			// Off routes exactly as an unknown index does.
 			want := bare.route(t, "/logs-*/_search")
 			require.NotEqual(t, "c", want, "fixture: rendezvous pick must differ from the holder")
 			require.Equal(t, want, off.route(t, "/logs-*/_search"))

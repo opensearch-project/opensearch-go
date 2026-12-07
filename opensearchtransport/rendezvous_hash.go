@@ -45,8 +45,8 @@ var weightMapPool = sync.Pool{
 //
 // When shardNodeNames is empty (e.g., /_cat/shards unavailable), the partition
 // is skipped and all nodes are treated equally -- graceful degradation to
-// RTT-only slot selection. Only its keys are read, so callers pass an index
-// entry's stored placement map as is, without copying it per request.
+// RTT-only slot selection. Only its keys are read, and the map is not
+// modified, so callers pass an index entry's stored placement map.
 //
 // After slot selection, the K-element result is rotated by jitter.Add(1) % K
 // to spread per-client preference across the slot set. When jitter is nil,
