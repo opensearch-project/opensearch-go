@@ -728,6 +728,14 @@ When a request arrives for an index, the routing pipeline interacts with the ind
     └──────────────────────────────────────┘
 ```
 
+#### Wildcard and comma-list targets
+
+A request such as `GET /logs-*/_search` or `GET /logs-1,logs-2/_search` gets one cache entry keyed by the whole pattern string, which matches no concrete index. Each discovery cycle the client resolves every such entry against the index names in that cycle's `/_cat/shards` data and stores, per node, how many shards of the matched indexes it hosts. Routing then treats the entry like a named index: nodes that hold target shards fill the candidate slots first, non-holders fill only the slots left over, and a non-holder is scored as if it held nothing. Among the holders, the usual RTT and utilization terms decide, so a nearer or less loaded holder wins and holders that score the same split the traffic evenly. A holder's share of the target shards does not enter the score. No extra request is made.
+
+Matching follows OpenSearch simple-match rules: `*` is the only wildcard, a comma list is the union of its elements, and a glob that does not start with `.` skips names that do start with `.`. The entry keeps rendezvous routing when the pattern cannot be resolved safely: an element starting with `-` (exclusion) or `<` (date math), `_all`, an exact name absent from `/_cat/shards` (an alias or data stream), or no matching shards. A wrong match only picks a worse coordinator; results do not change.
+
+Each glob costs one match per index per cycle; a comma list of exact names is a direct lookup and costs none, so it always resolves. A budget of 1,000,000 matches per cycle bounds the globs: they resolve busiest first (by request volume), a glob that would exceed what is left of the budget is skipped, and skipped globs use rendezvous routing for that cycle. Disable the feature with `OPENSEARCH_GO_ROUTING_CONFIG=-pattern_routing`.
+
 ### Rendezvous Hashing
 
 Candidate selection uses rendezvous (highest random weight) hashing to produce consistent per-index node assignments:
@@ -2045,21 +2053,22 @@ All `OPENSEARCH_GO_*` environment variables are evaluated once at client initial
 
 #### Routing and Discovery
 
-| Variable                         | Format                          | Default        | Description                                                                                  |
-| -------------------------------- | ------------------------------- | -------------- | -------------------------------------------------------------------------------------------- |
-| `OPENSEARCH_GO_ROUTER`           | Bool                            | `true`         | Auto-construct the DefaultRouter when no programmatic `Config.Router` is set                 |
-| `OPENSEARCH_GO_ROUTING_CONFIG`   | Comma-separated flags/key=value | (all enabled)  | Toggle shard-exact routing (`-shard_exact`) and adaptive MCSR (`-adaptive_mcsr`)             |
-| `OPENSEARCH_GO_SHARD_REQUESTS`   | Bool or `min:max`               | `true` (5:256) | Adaptive `max_concurrent_shard_requests`. `true`/`false`, `10:512`, `10:`, `:512`, or `10`   |
-| `OPENSEARCH_GO_SHARD_COST`       | See format below                | (defaults)     | Override shard cost multipliers used in connection scoring                                   |
-| `OPENSEARCH_GO_DISCOVERY_CONFIG` | Comma-separated flags           | (all enabled)  | Skip discovery calls: `-cat_shards`, `-routing_num_shards`, `-cluster_health`, `-node_stats` |
-| `OPENSEARCH_GO_FALLBACK`         | Bool                            | `true`         | Seed URL fallback when all pools exhausted. `false` = disable                                |
+| Variable                         | Format                          | Default        | Description                                                                                                            |
+| -------------------------------- | ------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `OPENSEARCH_GO_ROUTER`           | Bool                            | `true`         | Auto-construct the DefaultRouter when no programmatic `Config.Router` is set                                           |
+| `OPENSEARCH_GO_ROUTING_CONFIG`   | Comma-separated flags/key=value | (all enabled)  | Toggle shard-exact routing (`-shard_exact`), adaptive MCSR (`-adaptive_mcsr`) and pattern routing (`-pattern_routing`) |
+| `OPENSEARCH_GO_SHARD_REQUESTS`   | Bool or `min:max`               | `true` (5:256) | Adaptive `max_concurrent_shard_requests`. `true`/`false`, `10:512`, `10:`, `:512`, or `10`                             |
+| `OPENSEARCH_GO_SHARD_COST`       | See format below                | (defaults)     | Override shard cost multipliers used in connection scoring                                                             |
+| `OPENSEARCH_GO_DISCOVERY_CONFIG` | Comma-separated flags           | (all enabled)  | Skip discovery calls: `-cat_shards`, `-routing_num_shards`, `-cluster_health`, `-node_stats`                           |
+| `OPENSEARCH_GO_FALLBACK`         | Bool                            | `true`         | Seed URL fallback when all pools exhausted. `false` = disable                                                          |
 
 `OPENSEARCH_GO_ROUTING_CONFIG` flags:
 
-| Flag            | Default | `-` effect                                                          |
-| --------------- | ------- | ------------------------------------------------------------------- |
-| `shard_exact`   | enabled | Disable murmur3 shard-exact connection routing                      |
-| `adaptive_mcsr` | enabled | Disable adaptive `max_concurrent_shard_requests` on search requests |
+| Flag              | Default | `-` effect                                                            |
+| ----------------- | ------- | --------------------------------------------------------------------- |
+| `shard_exact`     | enabled | Disable murmur3 shard-exact connection routing                        |
+| `adaptive_mcsr`   | enabled | Disable adaptive `max_concurrent_shard_requests` on search requests   |
+| `pattern_routing` | enabled | Disable shard-aware routing for wildcard and comma-list index targets |
 
 `OPENSEARCH_GO_DISCOVERY_CONFIG` flags:
 

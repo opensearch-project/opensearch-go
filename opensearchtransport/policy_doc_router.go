@@ -215,7 +215,7 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 
 	// Rendezvous hash fallback.
 	fanOut := p.cache.effectiveFanOut(entry, indexName, len(conns))
-	shardNodes := entry.shardNodeNameSet()
+	shardNodes := entry.shardNodePlacement()
 
 	bp := getConnSlice(fanOut)
 	candidates := rendezvousTopK(indexName, docID, conns, fanOut, &p.jitter, shardNodes, bp)
