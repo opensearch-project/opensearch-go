@@ -111,12 +111,15 @@ type RouterSnapshot struct {
 }
 
 // IndexRouterState is per-index routing state from the index routing cache.
+// IndexPattern is true when Name is a wildcard or comma list of indexes
+// rather than one index.
 type IndexRouterState struct {
-	Name        string     `json:"name"`
-	FanOut      int        `json:"fan_out"`
-	ShardNodes  int        `json:"shard_nodes"`
-	RequestRate float64    `json:"request_rate"`
-	IdleSince   *time.Time `json:"idle_since,omitempty"`
+	Name         string     `json:"name"`
+	IndexPattern bool       `json:"index_pattern,omitempty"`
+	FanOut       int        `json:"fan_out"`
+	ShardNodes   int        `json:"shard_nodes"`
+	RequestRate  float64    `json:"request_rate"`
+	IdleSince    *time.Time `json:"idle_since,omitempty"`
 }
 
 // RouterSnapshotConfig holds the effective configuration values for

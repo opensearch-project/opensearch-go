@@ -743,10 +743,11 @@ func (cache *indexCache) snapshot() RouterSnapshot {
 		entry := value.(*indexEntry)
 
 		state := IndexRouterState{
-			Name:        indexName,
-			FanOut:      int(entry.fanOut.Load()),
-			ShardNodes:  int(entry.shardNodeCount.Load()),
-			RequestRate: entry.requestDecay.load(),
+			Name:         indexName,
+			IndexPattern: isIndexPattern(indexName),
+			FanOut:       int(entry.fanOut.Load()),
+			ShardNodes:   int(entry.shardNodeCount.Load()),
+			RequestRate:  entry.requestDecay.load(),
 		}
 
 		if idleNano := entry.idleSince.Load(); idleNano != 0 {

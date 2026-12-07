@@ -95,6 +95,7 @@ func TestBuildRouteEvent(t *testing.T) {
 	})
 
 	require.Equal(t, "test-index", event.IndexName)
+	require.False(t, event.IndexPattern)
 	require.Equal(t, "test-index", event.Key)
 	require.Equal(t, 3, event.FanOut)
 	require.Equal(t, 5, event.TotalNodes)
@@ -106,6 +107,35 @@ func TestBuildRouteEvent(t *testing.T) {
 	// Verify candidates are in order
 	require.Equal(t, "node-a", event.Candidates[0].ID)
 	require.Equal(t, "node-b", event.Candidates[1].ID)
+}
+
+func TestBuildRouteEventIndexPattern(t *testing.T) {
+	t.Parallel()
+
+	conn := scoreTestConn(t, "node-a", 200*time.Microsecond, 1.0)
+	tests := []struct {
+		indexName string
+		want      bool
+	}{
+		{"logs-1", false},
+		{"logs-*", true},
+		{"logs-1,logs-2", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.indexName, func(t *testing.T) {
+			t.Parallel()
+
+			event := buildRouteEvent(routeEventParams{
+				indexName:  tt.indexName,
+				key:        tt.indexName,
+				candidates: []*Connection{conn},
+				best:       conn,
+				entry:      &indexEntry{},
+				costs:      &shardCostForReads,
+			})
+			require.Equal(t, tt.want, event.IndexPattern)
+		})
+	}
 }
 
 // captureCandidatesObserver records, for each OnRoute call, the length, the
@@ -413,15 +443,23 @@ func TestIndexCacheSnapshot(t *testing.T) {
 	cache.getOrCreate("index-alpha")
 	cache.getOrCreate("index-beta")
 	cache.getOrCreate("index-gamma")
+	cache.getOrCreate("index-*")
 
 	snap := cache.snapshot()
 
-	require.Len(t, snap.Indexes, 3)
+	require.Len(t, snap.Indexes, 4)
 
 	// Verify sorted by name.
-	require.Equal(t, "index-alpha", snap.Indexes[0].Name)
-	require.Equal(t, "index-beta", snap.Indexes[1].Name)
-	require.Equal(t, "index-gamma", snap.Indexes[2].Name)
+	require.Equal(t, "index-*", snap.Indexes[0].Name)
+	require.Equal(t, "index-alpha", snap.Indexes[1].Name)
+	require.Equal(t, "index-beta", snap.Indexes[2].Name)
+	require.Equal(t, "index-gamma", snap.Indexes[3].Name)
+
+	// Only the wildcard entry is a pattern.
+	require.True(t, snap.Indexes[0].IndexPattern)
+	for _, idx := range snap.Indexes[1:] {
+		require.False(t, idx.IndexPattern, idx.Name)
+	}
 
 	// Each should have fan-out >= minFanOut.
 	for _, idx := range snap.Indexes {
