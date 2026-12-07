@@ -515,6 +515,32 @@ func TestNodeReqLimitAllowsForTimeOnTheWire(t *testing.T) {
 	}
 }
 
+// TestNodeStateWindowReqs: the window caps nothing for shard buffers, but a node
+// whose pool is overloaded is chosen for documents that belong to no shard as if
+// it could take one request; otherwise it is the pool's window, never below 0.
+func TestNodeStateWindowReqs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		pool opensearchtransport.PoolWindow
+		want int
+	}{
+		{name: "overloaded", pool: opensearchtransport.PoolWindow{Window: 8, Overloaded: true}, want: 1},
+		{name: "a positive window", pool: opensearchtransport.PoolWindow{Window: 8}, want: 8},
+		{name: "a negative window", pool: opensearchtransport.PoolWindow{Window: -3}, want: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ns := &nodeState{node: Node{Pool: func() opensearchtransport.PoolWindow { return tt.pool }}}
+			require.Equal(t, tt.want, ns.windowReqs())
+		})
+	}
+}
+
 // oneIDPerShard returns a document ID for each of the index's first n shards.
 func oneIDPerShard(m ShardMap, n int) map[int]string {
 	ids := map[int]string{}

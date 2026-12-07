@@ -302,3 +302,53 @@ func TestBulkIndexerFlushSendsAHeldIDAfterItsEarlierWrite(t *testing.T) {
 		require.Len(t, server.requests(), 3)
 	})
 }
+
+// TestBulkIndexerRepeatedIDsShareOneHeldBuffer: the documents that wait for a
+// request still out gather in one buffer that follows it, however many times an id
+// repeats, and not in a new buffer for each repeat. Once the request is answered
+// the writes of each id reach the server in the order added, and none is lost.
+func TestBulkIndexerRepeatedIDsShareOneHeldBuffer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		server := stalledServer()
+		cfg := fixedBatches(docBytes("idx", "a", 1), 8)
+		cfg.ShardRouter = NoShardRouter
+		cfg.NumWorkers = 4
+		bi := newBulkClient(t, server, cfg)
+		indexer := bi.(*bulkClient)
+
+		addDoc(t, bi, "idx", "a", 1)
+		addDoc(t, bi, "idx", "b", 2)
+		indexer.sched.Lock()
+		indexer.sched.seal(indexer.sched.sink.sink.open, flushRequested, t.Context())
+		indexer.sched.Unlock()
+		receive(t, server.entered)
+
+		// The first repeat of "a" opens the held buffer. A repeat of "b" finds it
+		// through the buffer still out, which "b" was last added to; a second repeat
+		// of "a" finds it as the buffer "a" was last added to.
+		addDoc(t, bi, "idx", "a", 3)
+		addDoc(t, bi, "idx", "b", 4)
+		addDoc(t, bi, "idx", "a", 5)
+
+		indexer.sched.Lock()
+		live := len(indexer.sched.live)
+		held := indexer.sched.lastByID[indexer.orderKeyFor(BulkIndexerItem{Index: "idx", DocumentID: "a"})]
+		indexer.sched.Unlock()
+		require.Equal(t, 2, live, "the request out and one buffer that follows it")
+		require.NotNil(t, held)
+		require.Len(t, held.items, 3, "all three repeats wait in the same buffer")
+
+		close(server.gate)
+		require.NoError(t, bi.Close(t.Context()))
+
+		bySeq := map[string][]int{}
+		for _, r := range server.requests() {
+			for _, a := range r.actions {
+				bySeq[a.meta.DocumentID] = append(bySeq[a.meta.DocumentID], a.seq)
+			}
+		}
+		require.Equal(t, map[string][]int{"a": {1, 3, 5}, "b": {2, 4}}, bySeq, "in the order added, none lost")
+	})
+}

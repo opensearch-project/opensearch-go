@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -583,4 +584,59 @@ func TestBulkIndexerPressureSendsWhatAHeldIDWasAddedWith(t *testing.T) {
 		}
 	}
 	require.Equal(t, []int{1000, 1001}, seqs, "the documents of one id reach the server in the order they were added")
+}
+
+// TestBulkIndexerCancelEndsAnAddWaitingForANode: an Add that waits for its node's
+// hold window to admit it is refused with ErrBulkClientCanceled when the bulk client
+// is canceled, and the item fails through its OnError with the same error, as an
+// item added after Cancel does.
+func TestBulkIndexerCancelEndsAnAddWaitingForANode(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		itemBytes := docBytes("idx", "a", 1)
+		server := stalledServer()
+		cfg := fixedBatches(itemBytes, 1)
+		cfg.NumWorkers = 1
+		cfg.ShardRouter = NoShardRouter
+		cfg.MaxMemoryBytes = int(itemBytes) * 100
+		bi := newBulkClient(t, server, cfg)
+		indexer := bi.(*bulkClient)
+
+		// One request is out and the next buffer waits for it, so that the node's
+		// shard has a sealed buffer waiting and is held to the node's hold window.
+		addDoc(t, bi, "idx", "a", 1)
+		receive(t, server.entered)
+		addDoc(t, bi, "idx", "b", 2)
+		synctest.Wait()
+
+		indexer.sched.Lock()
+		indexer.sched.sink.hold.cwnd = 1
+		indexer.sched.Unlock()
+
+		var failed atomic.Pointer[error]
+		added := make(chan error, 1)
+		go func() {
+			added <- bi.Add(t.Context(), BulkIndexerItem{
+				Index: "idx", Action: actionIndex, DocumentID: "c", Body: seqBody(3),
+				OnError: func(_ context.Context, _ BulkIndexerItem, err *BulkError) {
+					var e error = err
+					failed.Store(&e)
+				},
+			})
+		}()
+		synctest.Wait()
+		requireNothingOn(t, added, "Add must wait for the node")
+		require.Equal(t, uint64(1), bi.Stats().NumNodeBlockedAdds)
+
+		bi.Cancel()
+		err := <-added
+		require.NoError(t, err, "a refused item is reported through its callback")
+		got := failed.Load()
+		require.NotNil(t, got, "the item's OnError ran")
+		require.ErrorIs(t, *got, ErrBulkClientCanceled)
+
+		close(server.gate)
+		require.NoError(t, bi.Close(t.Context()))
+	})
 }
