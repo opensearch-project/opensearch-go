@@ -6,7 +6,7 @@ toolchain go1.26.11
 
 require (
 	github.com/klauspost/compress v1.20.5
-	github.com/opensearch-project/opensearch-go/v5 v5.2.3-0.20261204023215-a0fd621d57a8
+	github.com/opensearch-project/opensearch-go/v5 v5.2.3
 	github.com/stretchr/testify v1.12.1
 )
 
