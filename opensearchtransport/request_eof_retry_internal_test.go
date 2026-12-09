@@ -78,9 +78,9 @@ func TestRetryOnEOFBeforeResponseHeaders(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				if applied.Add(1) == 1 {
-					conn, _, err := w.(http.Hijacker).Hijack()
-					require.NoError(t, err)
-					_ = conn.Close() // drop before any response bytes
+					if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = conn.Close() // drop before any response bytes
+					}
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
