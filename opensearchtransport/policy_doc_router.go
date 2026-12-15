@@ -213,6 +213,12 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 		return NextHop{Conn: best, PoolName: p.poolName}, nil
 	}
 
+	// With no connection known to hold the data, pick as a no-index request
+	// does; see routesAsNoIndex.
+	if p.cache.routesAsNoIndex(entry, indexName, conns) {
+		return evalAsNoIndex(ctx, p.asNoIndexRouter(), conns, entry, indexName, docID, routingValue, effectiveRoutingKey, shardNum, missErr), nil
+	}
+
 	// Rendezvous hash fallback.
 	fanOut := p.cache.effectiveFanOut(entry, indexName, len(conns))
 	shardNodes := entry.shardNodePlacement()

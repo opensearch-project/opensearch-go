@@ -251,7 +251,7 @@ Activated when the URL contains both an index and a document ID (e.g., `GET /ord
     └──────────────────────────────────────────────────────┘
 ```
 
-The murmur3 hash implementation matches the server's `OperationRouting.generateShardId()` exactly (UTF-16 LE encoding, same constants). The candidate set is the smallest possible -- only nodes hosting the specific shard for this document. If the shard map is not yet available (first seconds after startup), the path falls back to the index path with rendezvous hashing.
+The murmur3 hash implementation matches the server's `OperationRouting.generateShardId()` exactly (UTF-16 LE encoding, same constants). The candidate set is the smallest possible -- only nodes hosting the specific shard for this document. If the shard map is not yet available (first seconds after startup), the path falls back to the index path with rendezvous hashing, or, when no connection is known to hold the index's data, to the [Cluster Path](#cluster-path) selection the [Index Path](#index-path-indexrouter) describes.
 
 #### Index Path (`IndexRouter`)
 
@@ -293,6 +293,8 @@ Activated when the URL contains an index but no document ID (e.g., `POST /orders
 The index entry provides per-index state: shard placement, fan-out sizing, and request volume tracking. The rendezvous hash ensures that the same index consistently maps to the same candidate set (maximizing page-cache hits), while the scoring formula dynamically balances load within that set. Fan-out grows with request volume and contracts when traffic subsides.
 
 If the request also contains a `?routing=` parameter, the index path first attempts shard-exact routing (same murmur3 path as the document router). It falls back to rendezvous hashing only if the shard map lookup fails.
+
+When no connection is known to hold the request's data, the index path skips rendezvous hashing and picks the node as the [Cluster Path](#cluster-path) does. That is the case when `/_cat/shards` does not list the name (an alias, a data stream, an index not created yet, a pattern that did not resolve as [Wildcard and comma-list targets](#wildcard-and-comma-list-targets) describes, or discovery run without `/_cat/shards`), and when the name's shards are all on nodes the client has no ready connection to. With no holder to prefer, rendezvous hashing would choose among every node by a hash of the request's key. Every client computes the same hash, so a fleet of clients would send all of its requests for that key to the same one or two nodes. The document path does the same when it has neither a shard map nor a connected holder, such as for a document read through an alias. A per-index fan-out override (`WithIndexFanOut`) keeps rendezvous hashing with the fixed candidate count it sets.
 
 #### Cluster Path
 
@@ -339,7 +341,7 @@ For example, with near nodes at bucket 8, far nodes at bucket 12 and a write poo
 
 | Aspect             | Document Path           | Index Path             | Cluster Path                        |
 | ------------------ | ----------------------- | ---------------------- | ----------------------------------- |
-| Trigger            | Index + document ID     | Index, no document ID  | No index in URL                     |
+| Trigger            | Index + document ID     | Index, no document ID  | No index in URL, or no connection known to hold the data |
 | Candidates         | 1-3 (exact shard hosts) | K (rendezvous fan-out) | Two near + one farther, at random   |
 | Shard awareness    | Exact shard via murmur3 | Per-node shard counts  | None                                |
 | Fan-out            | None (exact set)        | Dynamic, per-index     | None                                |
@@ -732,9 +734,9 @@ When a request arrives for an index, the routing pipeline interacts with the ind
 
 A request such as `GET /logs-*/_search` or `GET /logs-1,logs-2/_search` gets one cache entry keyed by the whole pattern string, which matches no concrete index. Each discovery cycle the client resolves every such entry against the index names in that cycle's `/_cat/shards` data and stores, per node, how many shards of the matched indexes it hosts. Routing then treats the entry like a named index: nodes that hold target shards fill the candidate slots first, non-holders fill only the slots left over, and a non-holder is scored as if it held nothing. Among the holders, the usual RTT and utilization terms decide, so a nearer or less loaded holder wins and holders that score the same split the traffic evenly. A holder's share of the target shards does not enter the score. No extra request is made.
 
-Matching follows OpenSearch simple-match rules: `*` is the only wildcard, a comma list is the union of its elements, and a glob that does not start with `.` skips names that do start with `.`. The entry keeps rendezvous routing when the pattern cannot be resolved safely: an element starting with `-` (exclusion) or `<` (date math), `_all`, an exact name absent from `/_cat/shards` (an alias or data stream), or no matching shards. A wrong match only picks a worse coordinator; results do not change.
+Matching follows OpenSearch simple-match rules: `*` is the only wildcard, a comma list is the union of its elements, and a glob that does not start with `.` skips names that do start with `.`. The entry routes as an index with no shard placement does (see [Index Path](#index-path-indexrouter)) when the pattern cannot be resolved safely: an element starting with `-` (exclusion) or `<` (date math), `_all`, an exact name absent from `/_cat/shards` (an alias or data stream), or no matching shards. A wrong match only picks a worse coordinator; results do not change.
 
-Each glob costs one match per index per cycle; a comma list of exact names is a direct lookup and costs none, so it always resolves. A budget of 1,000,000 matches per cycle bounds the globs: they resolve busiest first (by request volume), a glob that would exceed what is left of the budget is skipped, and skipped globs use rendezvous routing for that cycle. Disable the feature with `OPENSEARCH_GO_ROUTING_CONFIG=-pattern_routing`.
+Each glob costs one match per index per cycle; a comma list of exact names is a direct lookup and costs none, so it always resolves. A budget of 1,000,000 matches per cycle bounds the globs: they resolve busiest first (by request volume), a glob that would exceed what is left of the budget is skipped, and skipped globs route as unplaced for that cycle. Disable the feature with `OPENSEARCH_GO_ROUTING_CONFIG=-pattern_routing`.
 
 ### Rendezvous Hashing
 
