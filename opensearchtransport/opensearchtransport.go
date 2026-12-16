@@ -2224,10 +2224,12 @@ func (tr *Transport) stream(req *http.Request, mode bodyMode) (*http.Response, s
 				}
 			}
 
-			// A body-read failure means the node may already have applied the
-			// request, so only an operation that is safe to repeat is replayed.
-			// The node was still reported failed above.
-			if shouldRetry && errors.Is(err, ErrResponseBodyRead) && !repeatable(req.Method, origPath) {
+			// A body-read failure, or an EOF from RoundTrip because the connection
+			// dropped before the response headers, means the node may already have
+			// applied the request, so only an operation that is safe to repeat is
+			// replayed. The node was still reported failed above.
+			if shouldRetry && !repeatable(req.Method, origPath) &&
+				(errors.Is(err, ErrResponseBodyRead) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
 				shouldRetry = false
 			}
 		} else {
