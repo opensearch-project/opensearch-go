@@ -410,7 +410,18 @@ func (cp *multiServerPool) scheduleResurrect(ctx context.Context, c *Connection)
 			c.mu.Lock()
 			c.mu.checkStartedAt = time.Time{}
 			c.clearLifecycleBit(lcHealthChecking) //nolint:errcheck // lock held; only errLifecycleNoop possible
+			alive := c.deadSinceIsZero()
 			c.mu.Unlock()
+
+			if !alive {
+				return
+			}
+			cp.mu.RLock()
+			onResurrected := cp.mu.onResurrected
+			cp.mu.RUnlock()
+			if onResurrected != nil {
+				onResurrected()
+			}
 		}()
 
 		// Retry loop for health checks

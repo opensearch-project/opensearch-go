@@ -79,7 +79,7 @@ func (p *RoundRobinPolicy) CheckDead(ctx context.Context, healthCheck HealthChec
 		return nil
 	}
 
-	return p.pool.checkDead(ctx, healthCheck)
+	return p.pool.checkDeadAndSetEnabled(ctx, healthCheck, &p.policyState)
 }
 
 // RotateStandby rotates standby connections into active in this policy's pool.

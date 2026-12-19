@@ -400,7 +400,10 @@ func (tr *Transport) doDiscoverNodes(ctx context.Context) error {
 
 	// Sync dead lists in policy pools. The allConns pool's scheduleResurrect
 	// handles health checking and sets lcActive, but policy pools have their
-	// own dead lists and no independent resurrection timers. CheckDead gives
+	// own dead lists and no independent resurrection timers. The allConns pool
+	// also triggers this sync when it resurrects a connection (see
+	// syncRouterAfterResurrect), which covers the time between discoveries and
+	// clients that have periodic discovery turned off. CheckDead gives
 	// each policy pool a chance to notice that shared *Connections have been
 	// resurrected (fast path: lifecycle-bit check, no I/O) or to perform its
 	// own health checks (slow path: parallel HTTP probes).
@@ -801,6 +804,9 @@ func (tr *Transport) updateConnectionPool(
 	if pool, ok := tr.mu.connectionPool.(*multiServerPool); ok {
 		pool.mu.Lock()
 		pool.mu.healthCheck = tr.DefaultHealthCheck
+		if tr.router != nil {
+			pool.mu.onResurrected = tr.syncRouterAfterResurrect
+		}
 		pool.mu.Unlock()
 		if obs := tr.observer.Load(); obs != nil {
 			pool.observer.Store(obs)

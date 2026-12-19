@@ -1408,6 +1408,9 @@ func New(cfg Config) (*Transport, error) {
 	if pool, ok := client.mu.connectionPool.(*multiServerPool); ok {
 		pool.mu.Lock()
 		pool.mu.healthCheck = client.healthCheck
+		if client.router != nil {
+			pool.mu.onResurrected = client.syncRouterAfterResurrect
+		}
 		pool.mu.Unlock()
 		if obs := client.observer.Load(); obs != nil {
 			pool.observer.Store(obs)
@@ -2184,7 +2187,7 @@ func (tr *Transport) stream(req *http.Request, mode bodyMode) (*http.Response, s
 			// h2StreamError check above so that drainingQuiescingRemaining is set
 			// before OnFailure schedules resurrection.
 			if tr.router != nil {
-				if poolErr := tr.router.OnFailure(conn); poolErr != nil {
+				if poolErr := tr.reportRoutedFailure(conn); poolErr != nil { //nolint:contextcheck // resurrection uses the pool's long-lived context.
 					Debug().Err(poolErr).Msg("Router error marking connection as failed")
 				}
 			} else {
@@ -2235,7 +2238,7 @@ func (tr *Transport) stream(req *http.Request, mode bodyMode) (*http.Response, s
 		} else {
 			// Report the connection as successful
 			if tr.router != nil {
-				tr.router.OnSuccess(conn)
+				tr.reportRoutedSuccess(conn) //nolint:contextcheck // RTT probe uses the pool's long-lived context.
 			} else {
 				tr.mu.Lock()
 				tr.mu.connectionPool.OnSuccess(conn)
@@ -2247,7 +2250,7 @@ func (tr *Transport) stream(req *http.Request, mode bodyMode) (*http.Response, s
 			// This detects graceful shutdowns before the next request fails on a dead connection.
 			// Go's net/http strips the Connection hop-by-hop header and sets res.Close instead.
 			if res.Close {
-				tr.scheduleProactiveHealthCheck(conn)
+				tr.scheduleProactiveHealthCheck(conn) //nolint:contextcheck // runs in the background on the transport's context.
 			}
 		}
 
@@ -2766,7 +2769,7 @@ func (tr *Transport) scheduleProactiveHealthCheck(conn *Connection) {
 
 			// Mark connection as failed to trigger resurrection
 			if tr.router != nil {
-				if poolErr := tr.router.OnFailure(conn); poolErr != nil {
+				if poolErr := tr.reportRoutedFailure(conn); poolErr != nil {
 					Debug().Str("conn", conn.URLString).Err(poolErr).Msg("Router error during proactive health check failure")
 				}
 			} else {
@@ -2780,6 +2783,70 @@ func (tr *Transport) scheduleProactiveHealthCheck(conn *Connection) {
 			conn.decrementDrainingQuiescing()
 		}
 	}()
+}
+
+// allConnsPoolOf returns the allConns pool if conn is one of its members, nil
+// otherwise. A request can finish on a connection that discovery has removed in
+// the meantime, and that connection must not be put back into the pool.
+func (tr *Transport) allConnsPoolOf(conn *Connection) *multiServerPool {
+	tr.mu.RLock()
+	pool, ok := tr.mu.connectionPool.(*multiServerPool)
+	tr.mu.RUnlock()
+	if !ok || pool == nil {
+		return nil
+	}
+
+	pool.mu.RLock()
+	defer pool.mu.RUnlock()
+	if _, isMember := pool.mu.members[conn]; !isMember {
+		return nil
+	}
+	return pool
+}
+
+// reportRoutedFailure reports a transport-level failure on a connection the
+// router chose.
+//
+// The router only marks the connection dead; its policy pools have no
+// resurrection timers. The allConns pool does, so it hears about the failure
+// first: it moves the connection to its dead list and schedules the health
+// checks that bring it back. The router's own marking is then a no-op.
+func (tr *Transport) reportRoutedFailure(conn *Connection) error {
+	var poolErr error
+	if pool := tr.allConnsPoolOf(conn); pool != nil {
+		poolErr = pool.OnFailure(conn)
+	}
+	return errors.Join(poolErr, tr.router.OnFailure(conn))
+}
+
+// reportRoutedSuccess reports a completed round trip on a connection the router
+// chose.
+//
+// When the connection was on the allConns pool's dead list, such as a zombie
+// served because every node was down, that pool has to resurrect it, or its
+// lists would no longer match the connection's state.
+func (tr *Transport) reportRoutedSuccess(conn *Connection) {
+	if !conn.deadSinceIsZero() && conn.loadConnState().lifecycle().has(lcDead) {
+		if pool := tr.allConnsPoolOf(conn); pool != nil {
+			pool.OnSuccess(conn)
+		}
+	}
+	tr.router.OnSuccess(conn)
+}
+
+// syncRouterAfterResurrect lets the router's policy pools pick up a connection
+// that the allConns pool resurrected. The connection is shared, but each policy
+// pool has its own dead list and moves the connection off it only in CheckDead.
+//
+// Connections that are still dead have their own resurrection loop in progress,
+// and CheckDead skips those, so this does not bypass their backoff.
+func (tr *Transport) syncRouterAfterResurrect() {
+	if tr.ctx.Err() != nil {
+		return
+	}
+	if err := tr.router.CheckDead(tr.ctx, tr.healthCheck); err != nil {
+		Debug().Err(err).Msg("syncRouterAfterResurrect: router.CheckDead")
+	}
 }
 
 // URLs returns a list of transport URLs.
