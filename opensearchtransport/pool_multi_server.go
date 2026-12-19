@@ -58,6 +58,11 @@ type multiServerPool struct {
 		// Health check function - returns HTTP response on success, error on failure.
 		// Rewritten by updateConnectionPool on pool reuse, so reads must hold the lock.
 		healthCheck HealthCheckFunc
+
+		// onResurrected runs, without locks held, after a scheduleResurrect loop
+		// ends with its connection alive. Set only on the transport's allConns
+		// pool, and only when a router is in use: see syncRouterAfterResurrect.
+		onResurrected func()
 	}
 
 	// selector determines how the pool picks the next connection from the
@@ -317,6 +322,21 @@ func (cp *multiServerPool) hasAvailableConnsWithLock() bool {
 		}
 	}
 	return false
+}
+
+// checkDeadAndSetEnabled runs checkDead for a policy's pool and then refreshes
+// the policy's cached enabled bit. DiscoveryUpdate sets that bit too, but a
+// connection that comes back between discoveries has to turn its policy on
+// again without one. A client may only ever discover once, when every
+// discovered connection is still dead and the policies start out disabled.
+func (cp *multiServerPool) checkDeadAndSetEnabled(ctx context.Context, healthCheck HealthCheckFunc, state *atomic.Int32) error {
+	err := cp.checkDead(ctx, healthCheck)
+
+	cp.mu.Lock()
+	psSetEnabled(state, cp.hasAvailableConnsWithLock())
+	cp.mu.Unlock()
+
+	return err
 }
 
 // recalculateWarmupParamsWithLock recalculates activeListCap (when auto-scaling) and sets
