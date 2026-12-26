@@ -1280,6 +1280,32 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 			return bi.addFailed(ctx, err)
 		}
 
+		if key == nil {
+			index := item.Index
+			if index == "" {
+				index = bi.config.Index
+			}
+			hasTarget := item.DocumentID != "" ||
+				(item.Routing != nil && *item.Routing != "") ||
+				bi.config.Routing != ""
+			if index != "" && hasTarget {
+				if _, waiting := bi.placement.unplaced.Load(index); waiting {
+					// An Add in firstPlacement may be draining past unplaced items
+					// while this one was not buffered yet; wait out that switch.
+					bi.placement.Lock()
+					bi.placement.Unlock()
+				}
+				if _, known := bi.shardMapGeneration(index); known {
+					// firstPlacement completed while this Add waited for memory. The
+					// drain did not include this item; place it on a shard now instead
+					// of the unplaced sink past that drain.
+					bi.budget.release(budgetKey, held)
+
+					continue
+				}
+			}
+		}
+
 		bi.sched.Lock()
 		if bi.sched.closed {
 			bi.sched.Unlock()
