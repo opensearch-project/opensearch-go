@@ -1280,30 +1280,13 @@ func (bi *bulkClient) add(ctx context.Context, item BulkIndexerItem) error {
 			return bi.addFailed(ctx, err)
 		}
 
-		if key == nil {
-			index := item.Index
-			if index == "" {
-				index = bi.config.Index
-			}
-			hasTarget := item.DocumentID != "" ||
-				(item.Routing != nil && *item.Routing != "") ||
-				bi.config.Routing != ""
-			if index != "" && hasTarget {
-				if _, waiting := bi.placement.unplaced.Load(index); waiting {
-					// An Add in firstPlacement may be draining past unplaced items
-					// while this one was not buffered yet; wait out that switch.
-					bi.placement.Lock()
-					bi.placement.Unlock()
-				}
-				if _, known := bi.shardMapGeneration(index); known {
-					// firstPlacement completed while this Add waited for memory. The
-					// drain did not include this item; place it on a shard now instead
-					// of the unplaced sink past that drain.
-					bi.budget.release(budgetKey, held)
+		if key == nil && bi.unplacedItemShouldRePlace(item) {
+			// firstPlacement completed while this Add waited for memory. The drain
+			// did not include this item; place it on a shard now instead of the
+			// unplaced sink past that drain.
+			bi.budget.release(budgetKey, held)
 
-					continue
-				}
-			}
+			continue
 		}
 
 		bi.sched.Lock()
@@ -1537,6 +1520,38 @@ func (bi *bulkClient) firstPlacement(ctx context.Context, index string, generati
 	bi.placement.known.Store(index, generation)
 
 	return nil
+}
+
+// unplacedItemShouldRePlace reports whether an item place left without a shard,
+// after it has acquired memory, should be placed again because firstPlacement
+// completed while it waited for memory. The drain could not include it, so it
+// must not join the unplaced sink past that drain.
+func (bi *bulkClient) unplacedItemShouldRePlace(item BulkIndexerItem) bool {
+	index := item.Index
+	if index == "" {
+		index = bi.config.Index
+	}
+	if index == "" {
+		return false
+	}
+	hasTarget := item.DocumentID != "" ||
+		(item.Routing != nil && *item.Routing != "") ||
+		bi.config.Routing != ""
+	if !hasTarget {
+		return false
+	}
+	if _, waiting := bi.placement.unplaced.Load(index); waiting {
+		// An Add in firstPlacement may be draining past unplaced items while this
+		// one was not buffered yet; wait out that switch.
+		bi.placement.Lock()
+		_, known := bi.shardMapGeneration(index)
+		bi.placement.Unlock()
+
+		return known
+	}
+	_, known := bi.shardMapGeneration(index)
+
+	return known
 }
 
 // shardMapGeneration returns the generation of the shard map the bulk client placed
