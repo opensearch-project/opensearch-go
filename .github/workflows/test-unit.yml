@@ -22,7 +22,7 @@ jobs:
         if: matrix.os != 'ubuntu-latest'
       - run: make test-unit race=true coverage=true
         if: matrix.os == 'ubuntu-latest'
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: tmp/unit.cov,tmp/osgen.cov
