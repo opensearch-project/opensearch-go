@@ -161,7 +161,13 @@ func (s *scheduler) trackBlocked(ss *shardState, before bool) {
 // trackQueued keeps the QueuedBuffers statistic: the sealed buffers not yet sent.
 // It must be called with the scheduler's lock held, after s.sealed changes.
 func (s *scheduler) trackQueued() {
-	s.bi.stats.queuedBuffers.Store(int64(len(s.sealed)))
+	var queued int
+	for _, b := range s.sealed {
+		if !b.dispatched {
+			queued++
+		}
+	}
+	s.bi.stats.queuedBuffers.Store(int64(queued))
 }
 
 // nodeState is the bulk client's view of one node: what is buffered for it and what is
@@ -1056,6 +1062,7 @@ func (s *scheduler) dispatch(b *buffer) {
 	s.bi.flushingBytes.Add(b.held)
 	s.bi.stats.inFlightRequests.Add(1)
 	s.trackBlocked(ss, blockedBefore)
+	s.trackQueued()
 
 	s.bi.wg.Add(1)
 	go s.bi.run(b)
