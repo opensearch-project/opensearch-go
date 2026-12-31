@@ -339,18 +339,18 @@ For example, with near nodes at bucket 8, far nodes at bucket 12 and a write poo
 
 #### Path Comparison
 
-| Aspect             | Document Path           | Index Path             | Cluster Path                        |
-| ------------------ | ----------------------- | ---------------------- | ----------------------------------- |
+| Aspect             | Document Path           | Index Path             | Cluster Path                                             |
+| ------------------ | ----------------------- | ---------------------- | -------------------------------------------------------- |
 | Trigger            | Index + document ID     | Index, no document ID  | No index in URL, or no connection known to hold the data |
-| Candidates         | 1-3 (exact shard hosts) | K (rendezvous fan-out) | Two near + one farther, at random   |
-| Shard awareness    | Exact shard via murmur3 | Per-node shard counts  | None                                |
-| Fan-out            | None (exact set)        | Dynamic, per-index     | None                                |
-| Rendezvous hashing | Fallback only           | Primary mechanism      | None                                |
-| Selection          | Lowest score            | Lowest score           | Lowest of the three drawn           |
-| Shard cost         | Primary vs replica      | Primary vs replica     | costUnknown (uniform)               |
-| Load signal        | Client in-flight, cwnd  | Client in-flight, cwnd | Client in-flight, cwnd, coord. rate |
-| Index entry        | Shared with index path  | Created per-index      | None                                |
-| Page cache benefit | Maximum (exact shard)   | High (shard-host bias) | None                                |
+| Candidates         | 1-3 (exact shard hosts) | K (rendezvous fan-out) | Two near + one farther, at random                        |
+| Shard awareness    | Exact shard via murmur3 | Per-node shard counts  | None                                                     |
+| Fan-out            | None (exact set)        | Dynamic, per-index     | None                                                     |
+| Rendezvous hashing | Fallback only           | Primary mechanism      | None                                                     |
+| Selection          | Lowest score            | Lowest score           | Lowest of the three drawn                                |
+| Shard cost         | Primary vs replica      | Primary vs replica     | costUnknown (uniform)                                    |
+| Load signal        | Client in-flight, cwnd  | Client in-flight, cwnd | Client in-flight, cwnd, coord. rate                      |
+| Index entry        | Shared with index path  | Created per-index      | None                                                     |
+| Page cache benefit | Maximum (exact shard)   | High (shard-host bias) | None                                                     |
 
 ### Shared Connections Across Policies
 
