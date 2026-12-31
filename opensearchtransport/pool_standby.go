@@ -133,7 +133,21 @@ func (cp *multiServerPool) promoteFromOverloaded(c *Connection) {
 
 	c.clearLifecycleBit(lcOverloaded) //nolint:errcheck // lock held; only errLifecycleNoop possible
 	c.storeOverloadedAt(time.Time{})
+	isDead := c.loadConnState().lifecycle().has(lcDead)
 	c.mu.Unlock()
+
+	// A resurrection loop that saw lcOverloaded has stopped and left the
+	// connection to the stats poller. If it is still on the dead list, nothing
+	// else health checks it now (with discovery off, never), so start a loop
+	// again. scheduleResurrect does nothing when one is already running.
+	if isDead {
+		cp.mu.RLock()
+		onDeadList := slices.Contains(cp.mu.dead, c)
+		cp.mu.RUnlock()
+		if onDeadList {
+			cp.scheduleResurrect(cp.poolCtx(), c)
+		}
+	}
 
 	Debug().
 		Str("pool", cp.name).

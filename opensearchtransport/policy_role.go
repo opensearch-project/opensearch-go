@@ -401,7 +401,7 @@ func (p *RolePolicy) Eval(ctx context.Context, req *http.Request) (NextHop, erro
 
 // CheckDead syncs the pool based on Connection.mu.isDead state.
 func (p *RolePolicy) CheckDead(ctx context.Context, healthCheck HealthCheckFunc) error {
-	return p.pool.checkDead(ctx, healthCheck)
+	return p.pool.checkDeadAndSetEnabled(ctx, healthCheck, &p.policyState)
 }
 
 // RotateStandby rotates standby connections into active in this policy's pool.

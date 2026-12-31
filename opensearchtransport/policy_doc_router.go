@@ -268,8 +268,10 @@ func (p *DocRouter) Eval(ctx context.Context, req *http.Request) (NextHop, error
 	return NextHop{Conn: best, PoolName: p.poolName}, nil
 }
 
-// CheckDead is a no-op. Lifecycle is managed by the underlying pool.
+// CheckDead only refreshes the cached enabled state. Lifecycle is managed by the
+// underlying pool.
 func (p *DocRouter) CheckDead(_ context.Context, _ HealthCheckFunc) error {
+	routerCheckDead(&p.mu.RWMutex, &p.mu.activeConns, &p.policyState)
 	return nil
 }
 

@@ -194,6 +194,15 @@ func (r *PolicyChain) CheckDead(ctx context.Context, healthCheck HealthCheckFunc
 			// Log error if debug logging is enabled
 			Debug().Err(err).Msg("PolicyChain: policy CheckDead failed")
 		}
+
+		// A sub-policy may have regained a connection. Only turn the bit on
+		// here: DiscoveryUpdate can run concurrently and owns turning it off.
+		// It writes without a lock, so its false can land after this true;
+		// the router.CheckDead that discovery runs right after
+		// DiscoveryUpdate sets the bit again.
+		if policy.IsEnabled() {
+			psSetEnabled(&r.policyState, true)
+		}
 	}
 	return firstError
 }

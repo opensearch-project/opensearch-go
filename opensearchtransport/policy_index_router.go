@@ -11,6 +11,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -281,9 +282,10 @@ func (p *IndexRouter) Eval(ctx context.Context, req *http.Request) (NextHop, err
 	return NextHop{Conn: best, PoolName: p.poolName, MaxConcurrentShardRequests: adaptiveMCSR}, nil
 }
 
-// CheckDead is a no-op; lifecycle management is handled by the
-// underlying pool that owns the connections.
+// CheckDead only refreshes the cached enabled state; lifecycle management is
+// handled by the underlying pool that owns the connections.
 func (p *IndexRouter) CheckDead(_ context.Context, _ HealthCheckFunc) error {
+	routerCheckDead(&p.mu.RWMutex, &p.mu.activeConns, &p.policyState)
 	return nil
 }
 
@@ -372,6 +374,19 @@ func routerDiscoveryUpdate(
 	psSetEnabled(policyState, hasAvailable)
 
 	return nil
+}
+
+// routerCheckDead turns a router policy on when one of its connections became
+// available since the last discovery. It never turns the policy off, which
+// DiscoveryUpdate, possibly running concurrently, does.
+func routerCheckDead(mu *sync.RWMutex, activeConns *[]*Connection, policyState *atomic.Int32) {
+	mu.RLock()
+	conns := *activeConns
+	mu.RUnlock()
+
+	if slices.ContainsFunc(conns, (*Connection).availableForRouting) {
+		psSetEnabled(policyState, true)
+	}
 }
 
 // DiscoveryUpdate rebuilds the active connection list from topology changes.

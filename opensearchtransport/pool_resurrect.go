@@ -141,7 +141,11 @@ func (cp *multiServerPool) checkDead(ctx context.Context, healthCheck HealthChec
 		if ready {
 			cp.mu.Lock()
 			conn.mu.Lock()
-			if conn.isReady() {
+			// Concurrent CheckDead calls (discovery runs one, and the allConns
+			// pool runs one after each resurrection) work from their own
+			// snapshots, so another one may have moved conn off the dead list
+			// already. Resurrecting it again would list it twice in ready.
+			if conn.isReady() && slices.Contains(cp.mu.dead, conn) {
 				conn.markAsHealthyWithLock()
 				cp.resurrectWithLock(conn) //nolint:contextcheck // RTT probe uses pool's long-lived context.
 			}
@@ -214,7 +218,8 @@ func (cp *multiServerPool) checkDeadOne(ctx context.Context, conn *Connection, h
 	if !isDead {
 		cp.mu.Lock()
 		conn.mu.Lock()
-		if conn.deadSinceIsZero() {
+		// Only if still on the dead list; see the fast path in checkDead.
+		if conn.deadSinceIsZero() && slices.Contains(cp.mu.dead, conn) {
 			cp.resurrectWithLock(conn) //nolint:contextcheck // RTT probe uses pool's long-lived context.
 		}
 		conn.mu.Unlock()
@@ -410,7 +415,19 @@ func (cp *multiServerPool) scheduleResurrect(ctx context.Context, c *Connection)
 			c.mu.Lock()
 			c.mu.checkStartedAt = time.Time{}
 			c.clearLifecycleBit(lcHealthChecking) //nolint:errcheck // lock held; only errLifecycleNoop possible
+			alive := c.deadSinceIsZero()
 			c.mu.Unlock()
+
+			if !alive {
+				return
+			}
+			cp.mu.RLock()
+			onResurrected := cp.mu.onResurrected
+			healthCheck := cp.mu.healthCheck
+			cp.mu.RUnlock()
+			if onResurrected != nil {
+				onResurrected(healthCheck)
+			}
 		}()
 
 		// Retry loop for health checks

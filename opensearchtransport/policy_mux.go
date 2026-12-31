@@ -321,6 +321,15 @@ func (p *MuxPolicy) CheckDead(ctx context.Context, healthCheck HealthCheckFunc) 
 		if err := policy.CheckDead(ctx, healthCheck); err != nil && firstError == nil {
 			firstError = err
 		}
+
+		// A sub-policy may have regained a connection. Only turn the bit on
+		// here: DiscoveryUpdate can run concurrently and owns turning it off.
+		// It writes without a lock, so its false can land after this true;
+		// the router.CheckDead that discovery runs right after
+		// DiscoveryUpdate sets the bit again.
+		if policy.IsEnabled() {
+			psSetEnabled(&p.policyState, true)
+		}
 	}
 	return firstError
 }
