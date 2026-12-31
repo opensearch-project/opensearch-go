@@ -75,7 +75,7 @@ func patternScanCost(key string, indexCount int) int {
 
 // resolveIndexPattern tallies, per node, the shards of every index in
 // placement that key selects. ok is false when the key cannot be resolved
-// safely, in which case callers keep rendezvous routing: see
+// safely, in which case callers route the key as unplaced: see
 // [resolvablePattern], plus an exact name absent from placement (alias or data
 // stream) and no matching shards. A wrong tally can only pick a worse
 // coordinator, never change results.

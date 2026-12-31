@@ -59,8 +59,10 @@ func (p *DocRouter) setEnvOverride(enabled bool) {
 
 // NewDocRouter creates a standalone DocRouter configured by RouterOption(s).
 // It routes document-level requests ({index}/_doc/{id} and friends) to a
-// node hosting the target document via murmur3 shard-exact selection,
-// falling back to rendezvous hashing when shard placement is unavailable.
+// node hosting the target document via murmur3 shard-exact selection.
+// Without a shard map it falls back to rendezvous hashing over the nodes
+// known to hold the index, or, with none known, picks as a request with no
+// index in its path does (see [indexCache.routesAsNoIndex]).
 // The router creates its own index cache and parses any shard cost
 // configuration from [WithShardCosts] (or [OPENSEARCH_GO_SHARD_COST],
 // which takes precedence).

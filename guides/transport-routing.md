@@ -897,7 +897,7 @@ return best node
 
 This matches the server's `OperationRouting.generateShardId()` algorithm. The client scores only the 1-3 nodes hosting that exact shard, bypassing the rendezvous hash fan-out entirely. The request hits a node with the data in its OS page cache.
 
-When the shard map is not yet available (first seconds after startup), the path falls back to rendezvous hashing.
+When the shard map is not yet available (first seconds after startup), the path falls back to rendezvous hashing over the nodes known to hold the index. With none known, as before the first `/_cat/shards` refresh, it picks as a request with no index in its path does.
 
 ### Read-Your-Writes Consistency
 

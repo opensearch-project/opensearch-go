@@ -44,8 +44,8 @@ const (
 	// resolved glob costs one match per index in the cycle's shard placement.
 	// One match costs ~14 ns, so the cap is ~14 ms of discovery-goroutine CPU
 	// per cycle: about 100 globs on a 10k-index cluster. Most clients send a
-	// handful of patterns and never reach it; globs it cannot fit keep
-	// rendezvous routing until the next cycle.
+	// handful of patterns and never reach it; globs it cannot fit route as
+	// unplaced (see [indexCache.routesAsNoIndex]) until the next cycle.
 	defaultPatternMatchBudget = 1_000_000
 )
 
@@ -469,9 +469,9 @@ func (cache *indexCache) updateFromDiscovery(shardPlacement map[string]*indexSha
 // patternMatchBudget glob matches per cycle. A pattern with a '*' costs one
 // match per index in shardPlacement and is skipped when it would exceed what
 // is left of the budget; a comma list of exact names resolves by direct lookup
-// and costs none, so it always resolves. Patterns left out keep rendezvous
-// routing for the cycle. Returns nil when pattern routing is off or nothing is
-// to resolve.
+// and costs none, so it always resolves. Patterns left out route as unplaced
+// for the cycle. Returns nil when pattern routing is off or nothing is to
+// resolve.
 func (cache *indexCache) resolvePatterns(m *sync.Map, shardPlacement map[string]*indexShardPlacement) map[string]map[string]*shardNodeInfo {
 	if shardPlacement == nil || !cache.features.patternRoutingEnabled() {
 		return nil
@@ -512,7 +512,8 @@ func (cache *indexCache) resolvePatterns(m *sync.Map, shardPlacement map[string]
 }
 
 // storePattern records a pattern entry's resolution for this cycle. A nil
-// nodes map (pattern not resolved) clears the entry back to rendezvous routing.
+// nodes map (pattern not resolved) clears the entry's placement, so it routes
+// as unplaced (see [indexCache.routesAsNoIndex]).
 func (entry *indexEntry) storePattern(nodes map[string]*shardNodeInfo) {
 	if nodes == nil {
 		entry.shardNodeCount.Store(0)
