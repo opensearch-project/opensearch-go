@@ -194,6 +194,16 @@ func TestDiscSparseVectorMapping(t *testing.T) {
 
 	prop := mapping.Entries["sparse-mapping-repro"].Mappings.Properties["embedding"]
 	require.Equal(t, opensearchapi.CommonMappingPropertySparseVectorPropertyType, prop.Type())
+	require.Equal(t, "SparseVectorProperty", prop.Type().String())
+
+	title := mapping.Entries["sparse-mapping-repro"].Mappings.Properties["title"]
+	_, err := title.SparseVectorProperty()
+	require.Error(t, err)
+	var branchErr *opensearchapi.UnionBranchError
+	require.ErrorAs(t, err, &branchErr)
+	require.Equal(t, "CommonMappingProperty", branchErr.Union)
+	require.Equal(t, "SparseVectorProperty", branchErr.Want)
+	require.Equal(t, "KeywordProperty", branchErr.Got)
 
 	sparse, err := prop.SparseVectorProperty()
 	require.NoError(t, err)
@@ -217,6 +227,12 @@ func TestDiscSparseVectorMapping(t *testing.T) {
 	wire, err = json.Marshal(built)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"sparse_vector","method":{"name":"seismic"}}`, string(wire))
+
+	var malformed opensearchapi.CommonMappingProperty
+	err = json.Unmarshal([]byte(`{"type":"sparse_vector","method":"seismic"}`), &malformed)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "method")
+	require.Equal(t, opensearchapi.CommonMappingPropertyUnknownType, malformed.Type())
 }
 
 // decodeAnalyzer decodes data as an analyzer and returns the decoded branch
