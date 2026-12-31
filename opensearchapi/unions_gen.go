@@ -17559,6 +17559,7 @@ const (
 	CommonMappingPropertyLongRangePropertyType
 	CommonMappingPropertyKNNVectorPropertyType
 	CommonMappingPropertyICUCollationKeywordPropertyType
+	CommonMappingPropertySparseVectorPropertyType
 )
 
 // String names the branch, for diagnostics. Returns "unknown" when no branch has
@@ -17659,6 +17660,8 @@ func (t CommonMappingPropertyType) String() string {
 		return "KNNVectorProperty"
 	case CommonMappingPropertyICUCollationKeywordPropertyType:
 		return "ICUCollationKeywordProperty"
+	case CommonMappingPropertySparseVectorPropertyType:
+		return "SparseVectorProperty"
 	default:
 		return "unknown"
 	}
@@ -18854,6 +18857,31 @@ func NewCommonMappingPropertyFromICUCollationKeywordProperty(v CommonMappingICUC
 	}
 }
 
+// SparseVectorProperty returns the CommonMappingSparseVectorProperty branch value. It returns a
+// *UnionBranchError when the union holds a different branch, naming the branch
+// that is set; the returned value is the zero CommonMappingSparseVectorProperty in that case,
+// which is indistinguishable from a decoded one, so check the error.
+func (u *CommonMappingProperty) SparseVectorProperty() (CommonMappingSparseVectorProperty, error) {
+	if v, ok := u.value.(*CommonMappingSparseVectorProperty); ok {
+		return *v, nil
+	}
+	var zero CommonMappingSparseVectorProperty
+	return zero, &UnionBranchError{Union: "CommonMappingProperty", Want: "SparseVectorProperty", Got: u.typ.String()}
+}
+
+// NewCommonMappingPropertyFromSparseVectorProperty returns a CommonMappingProperty populated with v
+// on the SparseVectorProperty branch.
+//
+// It sets v.Type to "sparse_vector" so the value marshals with the
+// discriminator the spec requires, and so the result decodes back to this branch.
+func NewCommonMappingPropertyFromSparseVectorProperty(v CommonMappingSparseVectorProperty) CommonMappingProperty {
+	v.Type = "sparse_vector"
+	return CommonMappingProperty{
+		typ:   CommonMappingPropertySparseVectorPropertyType,
+		value: &v,
+	}
+}
+
 func (u *CommonMappingProperty) UnmarshalJSON(data []byte) error {
 	u.raw = data
 	u.value = nil
@@ -19199,6 +19227,13 @@ func (u *CommonMappingProperty) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		u.typ = CommonMappingPropertyICUCollationKeywordPropertyType
+		u.value = &v
+	case "sparse_vector":
+		var v CommonMappingSparseVectorProperty
+		if err := json.Unmarshal(data, &v); err != nil {
+			return err
+		}
+		u.typ = CommonMappingPropertySparseVectorPropertyType
 		u.value = &v
 	default:
 		return fmt.Errorf("CommonMappingProperty: unknown type discriminator %q", discriminator)

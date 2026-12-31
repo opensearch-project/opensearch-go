@@ -48011,6 +48011,7 @@ components:
         - search_as_you_type
         - semantic
         - short
+        - sparse_vector
         - text
         - token_count
         - unsigned_long
@@ -48514,6 +48515,7 @@ components:
         - $ref: '#/components/schemas/_common.mapping___LongRangeProperty'
         - $ref: '#/components/schemas/_common.mapping___KnnVectorProperty'
         - $ref: '#/components/schemas/_common.mapping___IcuCollationKeywordProperty'
+        - $ref: '#/components/schemas/_common.mapping___SparseVectorProperty'
     _common.mapping___PropertyBase:
       type: object
       properties:
@@ -48720,6 +48722,39 @@ components:
           type: array
           items:
             type: string
+    _common.mapping___SparseVectorMethod:
+      description: The method used to index a sparse_vector field.
+      type: object
+      properties:
+        name:
+          description: The sparse vector algorithm name.
+          type: string
+        engine:
+          description: The engine used to index the sparse vector.
+          type: string
+          x-version-added: '3.9'
+        parameters:
+          description: Algorithm parameters for the sparse vector method.
+          type: object
+          additionalProperties: {}
+      required:
+        - name
+    _common.mapping___SparseVectorProperty:
+      description: A sparse_vector field for sparse neural retrieval.
+      x-version-added: '3.3'
+      allOf:
+        - $ref: '#/components/schemas/_common.mapping___DocValuesPropertyBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - sparse_vector
+            method:
+              $ref: '#/components/schemas/_common.mapping___SparseVectorMethod'
+          required:
+            - method
+            - type
     _common.mapping___SuggestContext:
       type: object
       properties:
@@ -58983,6 +59018,9 @@ components:
           $ref: '#/components/schemas/indices._common___IndexSettingsStore'
         knn:
           $ref: '#/components/schemas/_common___StringifiedBoolean'
+        sparse:
+          $ref: '#/components/schemas/_common___StringifiedBoolean'
+          x-version-added: '3.3'
         knn.algo_param.ef_search:
           $ref: '#/components/schemas/_common___StringifiedInteger'
         composite_index.star_tree:
