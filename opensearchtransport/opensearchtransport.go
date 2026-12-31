@@ -2224,12 +2224,14 @@ func (tr *Transport) stream(req *http.Request, mode bodyMode) (*http.Response, s
 				}
 			}
 
-			// A body-read failure, or an EOF from RoundTrip because the connection
-			// dropped before the response headers, means the node may already have
-			// applied the request, so only an operation that is safe to repeat is
-			// replayed. The node was still reported failed above.
+			// A body-read failure, or a transport error after the connection was
+			// established (EOF, reset, broken pipe, timeout, ...), means the node may
+			// already have applied the request, so only an operation that is safe to
+			// repeat is replayed. A dial failure proves the request never reached the
+			// node and can still be retried on another node. The node was still
+			// reported failed above.
 			if shouldRetry && !repeatable(req.Method, origPath) &&
-				(errors.Is(err, ErrResponseBodyRead) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+				(errors.Is(err, ErrResponseBodyRead) || !dialFailed(err)) {
 				shouldRetry = false
 			}
 		} else {
@@ -2471,8 +2473,20 @@ func bufferedLen(res *http.Response) int64 {
 // observability. A scroll read is excluded: the server has already advanced the
 // cursor, so a replay would skip a page. path is the caller's, without any node
 // base path.
+// dialFailed reports whether err comes from establishing the connection to the
+// node, before any of the request was sent.
+func dialFailed(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
 func repeatable(method, path string) bool {
 	op := defaultOperationClassifier().Classify(method, path)
+	if op == OpOther {
+		// Plugin and other unclassified endpoints are not in the route table.
+		// GET and HEAD are read-only by HTTP semantics, so they are safe to repeat.
+		return method == http.MethodGet || method == http.MethodHead
+	}
 	return op.IsRead() && op.Category() != CatScroll
 }
 

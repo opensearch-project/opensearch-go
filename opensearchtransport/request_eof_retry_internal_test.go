@@ -51,6 +51,29 @@ func TestRetryOnEOFBeforeResponseHeaders(t *testing.T) {
 			wantApplied: 2,
 		},
 		{
+			name:        "a GET to an unclassified endpoint is replayed",
+			cfg:         Config{MaxRetries: 1},
+			method:      http.MethodGet,
+			path:        "/_plugins/_ism/policies",
+			wantApplied: 2,
+		},
+		{
+			name:        "a HEAD to an unclassified endpoint is replayed",
+			cfg:         Config{MaxRetries: 1},
+			method:      http.MethodHead,
+			path:        "/_plugins/_security/api/roles",
+			wantApplied: 2,
+		},
+		{
+			name:        "a POST to an unclassified endpoint is not replayed",
+			cfg:         Config{MaxRetries: 1},
+			method:      http.MethodPost,
+			path:        "/_plugins/_ism/policies",
+			body:        `{"policy":{"schema_version":1}}`,
+			wantApplied: 1,
+			wantErr:     true,
+		},
+		{
 			name:        "a write is not replayed",
 			cfg:         Config{MaxRetries: 1},
 			method:      http.MethodPost,
@@ -119,9 +142,41 @@ func TestRetryOnEOFBeforeResponseHeaders(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			if tt.method == http.MethodHead {
+				return // HEAD responses carry no body
+			}
 			body, err := io.ReadAll(res.Body)
 			require.NoError(t, err)
 			require.JSONEq(t, okJSON, string(body))
+		})
+	}
+}
+
+func TestRepeatable(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		want   bool
+	}{
+		{"known read", http.MethodGet, "/_cluster/health", true},
+		{"known search POST", http.MethodPost, "/documents/_search", true},
+		{"known document get", http.MethodGet, "/idx/_doc/1", true},
+		{"known write", http.MethodPost, "/logs/_doc", false},
+		{"known scroll GET", http.MethodGet, "/_search/scroll", false},
+		{"known scroll POST", http.MethodPost, "/_search/scroll", false},
+		{"unclassified GET", http.MethodGet, "/_plugins/_ism/policies", true},
+		{"unclassified HEAD", http.MethodHead, "/_plugins/_security/api/roles", true},
+		{"unclassified POST", http.MethodPost, "/_plugins/_ism/policies", false},
+		{"unclassified DELETE", http.MethodDelete, "/_plugins/_security/api/roles/role1", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, repeatable(tt.method, tt.path))
 		})
 	}
 }
