@@ -204,6 +204,10 @@ func TestDocRouterEval(t *testing.T) {
 	t.Run("same document key routes to same node", func(t *testing.T) {
 		t.Parallel()
 		p, _ := newDocRouterTestPolicy(t, 5)
+		// Rendezvous hashing, whose stability this checks, runs only for an index
+		// with a known holder or a fan-out override; without either the router
+		// picks as for a no-index request.
+		p.cache.overrides = map[string]int{"my-index": 1}
 
 		req, err := http.NewRequest(http.MethodGet, "/my-index/_doc/abc", nil)
 		require.NoError(t, err)
@@ -311,6 +315,8 @@ func TestDocRouterConsistency(t *testing.T) {
 	t.Run("same index and docID consistently routes to same node", func(t *testing.T) {
 		t.Parallel()
 		p, _ := newDocRouterTestPolicy(t, 5)
+		// See "same document key routes to same node" in TestDocRouterEval.
+		p.cache.overrides = map[string]int{"orders": 1}
 
 		req, err := http.NewRequest(http.MethodGet, "/orders/_doc/order-42", nil)
 		require.NoError(t, err)

@@ -44,8 +44,8 @@ const (
 	// resolved glob costs one match per index in the cycle's shard placement.
 	// One match costs ~14 ns, so the cap is ~14 ms of discovery-goroutine CPU
 	// per cycle: about 100 globs on a 10k-index cluster. Most clients send a
-	// handful of patterns and never reach it; globs it cannot fit keep
-	// rendezvous routing until the next cycle.
+	// handful of patterns and never reach it; globs it cannot fit route as
+	// unplaced (see [indexCache.routesAsNoIndex]) until the next cycle.
 	defaultPatternMatchBudget = 1_000_000
 )
 
@@ -332,6 +332,43 @@ func (cache *indexCache) effectiveFanOut(entry *indexEntry, indexName string, ac
 	return clampFanOut(fanOut, activeNodeCount)
 }
 
+// routesAsNoIndex reports whether a request for indexName should pick its node
+// as a request with no index in its path does, by [selectNoIndex], rather than
+// by rendezvous hash: none of conns is known to hold the entry's data, and the
+// entry has no per-index fan-out override.
+//
+// With no holder to prefer, the rendezvous candidates are the top-K of every
+// node by a hash of the request's key, and every client computes the same hash,
+// so a fleet of clients sends every request for that key to the same one or
+// two nodes. That is the case whenever /_cat/shards does not list the name (an
+// alias, a data stream, an index not created yet, a pattern that did not
+// resolve, or discovery without /_cat/shards), and when the name's shards are
+// all on nodes that are not among conns or that await a /_cat/shards refresh.
+// When some of conns hold the data, the candidates are those holders, which is
+// worth the shared choice; an override is the caller asking for a fixed
+// candidate set.
+//
+// The scan stops at the first holder, so an index whose shards are spread over
+// the cluster costs a few lookups.
+func (cache *indexCache) routesAsNoIndex(entry *indexEntry, indexName string, conns []*Connection) bool {
+	if _, ok := cache.overrides[indexName]; ok {
+		return false
+	}
+	placement := entry.shardNodePlacement()
+	if len(placement) == 0 {
+		return true
+	}
+	for _, c := range conns {
+		if c.needsCatUpdate() {
+			continue
+		}
+		if _, ok := placement[c.Name]; ok {
+			return false
+		}
+	}
+	return true
+}
+
 func clampFanOut(fanOut, activeNodeCount int) int {
 	if activeNodeCount > 0 && fanOut > activeNodeCount {
 		return activeNodeCount
@@ -432,9 +469,9 @@ func (cache *indexCache) updateFromDiscovery(shardPlacement map[string]*indexSha
 // patternMatchBudget glob matches per cycle. A pattern with a '*' costs one
 // match per index in shardPlacement and is skipped when it would exceed what
 // is left of the budget; a comma list of exact names resolves by direct lookup
-// and costs none, so it always resolves. Patterns left out keep rendezvous
-// routing for the cycle. Returns nil when pattern routing is off or nothing is
-// to resolve.
+// and costs none, so it always resolves. Patterns left out route as unplaced
+// for the cycle. Returns nil when pattern routing is off or nothing is to
+// resolve.
 func (cache *indexCache) resolvePatterns(m *sync.Map, shardPlacement map[string]*indexShardPlacement) map[string]map[string]*shardNodeInfo {
 	if shardPlacement == nil || !cache.features.patternRoutingEnabled() {
 		return nil
@@ -475,7 +512,8 @@ func (cache *indexCache) resolvePatterns(m *sync.Map, shardPlacement map[string]
 }
 
 // storePattern records a pattern entry's resolution for this cycle. A nil
-// nodes map (pattern not resolved) clears the entry back to rendezvous routing.
+// nodes map (pattern not resolved) clears the entry's placement, so it routes
+// as unplaced (see [indexCache.routesAsNoIndex]).
 func (entry *indexEntry) storePattern(nodes map[string]*shardNodeInfo) {
 	if nodes == nil {
 		entry.shardNodeCount.Store(0)

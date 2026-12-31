@@ -491,20 +491,20 @@ func TestPatternRoutingSpreadsTies(t *testing.T) {
 	}
 }
 
-func TestPatternRoutingFlagOffRestoresRendezvous(t *testing.T) {
+func TestPatternRoutingFlagOffRoutesAsUnplaced(t *testing.T) {
 	t.Parallel()
 
-	// "c" is the only holder. The unresolved rendezvous winner for logs-* is
-	// whatever a router with no placement picks; the test requires that pick
-	// to differ from "c" (checked below), so the two outcomes are distinguishable.
+	// "c" is the only holder. With pattern routing on, logs-* goes to it. With
+	// it off, logs-* has no placement and routes as an unknown index does:
+	// spread over every node rather than pinned to the holder or to one node.
 	placement := map[string]*indexShardPlacement{
 		"logs-1": {Nodes: map[string]*shardNodeInfo{"c": {Primaries: 1}}},
 		"logs-2": {Nodes: map[string]*shardNodeInfo{"c": {Primaries: 1}}},
 	}
 
+	const draws = 300
 	for rname, on := range newPatternRouters(t, 0, nil) {
 		off := newPatternRouters(t, routingSkipPatternRouting, nil)[rname]
-		bare := newPatternRouters(t, 0, nil)[rname] // never given placement
 		t.Run(rname, func(t *testing.T) {
 			t.Parallel()
 			on.cache.getOrCreate("logs-*")
@@ -513,10 +513,13 @@ func TestPatternRoutingFlagOffRestoresRendezvous(t *testing.T) {
 			off.update(placement)
 
 			require.Equal(t, "c", on.route(t, "/logs-*/_search"))
-			// Off routes exactly as an unknown index does.
-			want := bare.route(t, "/logs-*/_search")
-			require.NotEqual(t, "c", want, "fixture: rendezvous pick must differ from the holder")
-			require.Equal(t, want, off.route(t, "/logs-*/_search"))
+			counts := map[string]int{}
+			for range draws {
+				counts[off.route(t, "/logs-*/_search")]++
+			}
+			for _, n := range []string{"a", "b", "c"} {
+				require.Greater(t, counts[n], draws/6, "node %q: %v", n, counts)
+			}
 		})
 	}
 }
