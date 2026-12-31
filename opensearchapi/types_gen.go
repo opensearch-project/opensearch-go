@@ -6113,6 +6113,30 @@ type CommonMappingICUCollationKeywordProperty struct {
 	Variant                *string `json:"variant,omitempty"`
 }
 
+// The method used to index a sparse_vector field.
+type CommonMappingSparseVectorMethod struct {
+	// Engine is the engine used to index the sparse vector.
+	//
+	// Available: >= 3.9.0.
+	Engine *string `json:"engine,omitempty"`
+
+	// Name is the sparse vector algorithm name.
+	Name string `json:"name"`
+
+	// Parameters. Algorithm parameters for the sparse vector method.
+	Parameters map[string]json.RawMessage `json:"parameters,omitempty"`
+}
+
+// A sparse_vector field for sparse neural retrieval.
+type CommonMappingSparseVectorProperty struct {
+	CommonMappingDocValuesPropertyBase
+
+	// Method is the method used to index a sparse_vector field.
+	Method CommonMappingSparseVectorMethod `json:"method"`
+
+	Type string `json:"type"`
+}
+
 type CommonMappingMatchOnlyTextProperty struct {
 	// CopyTo is a comma-separated list or a wildcard expression specifying the
 	// fields to include in the statistics. Used as the default list unless a
@@ -8291,6 +8315,15 @@ type IndicesIndexSettings struct {
 
 	// Sort is the configuration for segment sorting.
 	Sort *IndicesIndexSegmentSort `json:"sort,omitempty"`
+
+	// Sparse. Certain APIs may return values, including numbers such as epoch
+	// timestamps, as strings. This setting captures this behavior while
+	// keeping the semantics of the field type. Depending on the target
+	// language, code generators can keep the union or remove it and leniently
+	// parse strings to the target type.
+	//
+	// Available: >= 3.3.0.
+	Sparse *string `json:"sparse,omitempty"`
 
 	Store *IndicesIndexSettingsStore `json:"store,omitempty"`
 

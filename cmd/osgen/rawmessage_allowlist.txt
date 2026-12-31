@@ -31,6 +31,7 @@ CommonAggregationsScriptedMetricAggregation/params # map
 CommonMappingConstantKeywordProperty/value # bare
 CommonMappingKNNVectorMethod/parameters # map
 CommonMappingSemanticChunkingStrategy/parameters # map
+CommonMappingSparseVectorMethod/parameters # map
 CommonMappingType/_meta # map
 
 # --- _common.query_dsl ---
