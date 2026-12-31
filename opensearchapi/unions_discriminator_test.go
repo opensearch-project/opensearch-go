@@ -168,6 +168,57 @@ func TestDiscRoundTripBinaryAndMatchOnlyText(t *testing.T) {
 	}
 }
 
+func TestDiscSparseVectorMapping(t *testing.T) {
+	t.Parallel()
+
+	body := []byte(`{
+		"sparse-mapping-repro": {
+			"mappings": {
+				"properties": {
+					"embedding": {
+						"type": "sparse_vector",
+						"method": {
+							"name": "seismic",
+							"engine": "native",
+							"parameters": {"n_postings": 300, "cluster_ratio": 0.1, "forward_index": "per_block"}
+						}
+					},
+					"title": {"type": "keyword"}
+				}
+			}
+		}
+	}`)
+
+	var mapping opensearchapi.IndicesGetMappingResp
+	require.NoError(t, json.Unmarshal(body, &mapping))
+
+	prop := mapping.Entries["sparse-mapping-repro"].Mappings.Properties["embedding"]
+	require.Equal(t, opensearchapi.CommonMappingPropertySparseVectorPropertyType, prop.Type())
+
+	sparse, err := prop.SparseVectorProperty()
+	require.NoError(t, err)
+	require.Equal(t, "sparse_vector", sparse.Type)
+	require.Equal(t, "seismic", sparse.Method.Name)
+	require.NotNil(t, sparse.Method.Engine)
+	require.Equal(t, "native", *sparse.Method.Engine)
+	require.JSONEq(t, `300`, string(sparse.Method.Parameters["n_postings"]))
+	require.JSONEq(t, `0.1`, string(sparse.Method.Parameters["cluster_ratio"]))
+	require.JSONEq(t, `"per_block"`, string(sparse.Method.Parameters["forward_index"]))
+
+	wire, err := json.Marshal(mapping)
+	require.NoError(t, err)
+	require.JSONEq(t, string(body), string(wire))
+
+	built := opensearchapi.NewCommonMappingPropertyFromSparseVectorProperty(
+		opensearchapi.CommonMappingSparseVectorProperty{
+			Method: opensearchapi.CommonMappingSparseVectorMethod{Name: "seismic"},
+		},
+	)
+	wire, err = json.Marshal(built)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"sparse_vector","method":{"name":"seismic"}}`, string(wire))
+}
+
 // decodeAnalyzer decodes data as an analyzer and returns the decoded branch
 // and its re-marshaled wire form.
 func decodeAnalyzer(data []byte) (string, []byte, error) {
