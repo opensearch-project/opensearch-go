@@ -2840,11 +2840,19 @@ func (tr *Transport) reportRoutedSuccess(conn *Connection) {
 //
 // Connections that are still dead have their own resurrection loop in progress,
 // and CheckDead skips those, so this does not bypass their backoff.
-func (tr *Transport) syncRouterAfterResurrect() {
+//
+// healthCheck is the allConns pool's own check, the one that just found the
+// node alive: the configured one on the seed pool, DefaultHealthCheck once
+// discovery has replaced the pool, which is also what discovery passes to
+// router.CheckDead.
+func (tr *Transport) syncRouterAfterResurrect(healthCheck HealthCheckFunc) {
 	if tr.ctx.Err() != nil {
 		return
 	}
-	if err := tr.router.CheckDead(tr.ctx, tr.healthCheck); err != nil {
+	if healthCheck == nil {
+		healthCheck = tr.healthCheck
+	}
+	if err := tr.router.CheckDead(tr.ctx, healthCheck); err != nil {
 		Debug().Err(err).Msg("syncRouterAfterResurrect: router.CheckDead")
 	}
 }

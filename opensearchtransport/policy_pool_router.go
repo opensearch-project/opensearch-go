@@ -49,8 +49,8 @@ type poolRouter struct {
 	policyState       atomic.Int32      // Bitfield: env override bits only (dynamic state from inner)
 
 	// mu guards sortedConns -- a pre-sorted (by RTT) snapshot of active
-	// connections from the inner policy's pool. Rebuilt on DiscoveryUpdate;
-	// read (without copy) on every Eval.
+	// connections from the inner policy's pool. Rebuilt on DiscoveryUpdate
+	// and CheckDead; read (without copy) on every Eval.
 	mu struct {
 		sync.RWMutex
 		sortedConns []*Connection
@@ -376,9 +376,14 @@ func extractActiveConnsFromPolicy(policy Policy) []*Connection {
 	}
 }
 
-// CheckDead delegates to the inner policy.
+// CheckDead delegates to the inner policy, then rebuilds the pre-sorted
+// connection snapshot. Discovered connections start dead, so the snapshot
+// that DiscoveryUpdate builds can be empty; the connections that CheckDead
+// brings back have to get into it too, or Eval never scores them.
 func (p *poolRouter) CheckDead(ctx context.Context, healthCheck HealthCheckFunc) error {
-	return p.inner.CheckDead(ctx, healthCheck)
+	err := p.inner.CheckDead(ctx, healthCheck)
+	p.rebuildSortedConns()
+	return err
 }
 
 // RotateStandby delegates to the inner policy.

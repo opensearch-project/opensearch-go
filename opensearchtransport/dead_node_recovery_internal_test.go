@@ -9,11 +9,13 @@
 package opensearchtransport
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,10 +29,14 @@ type flakyNode struct {
 	srv   *httptest.Server
 	down  atomic.Bool
 	hits  atomic.Int64 // requests to flakyNodePath served
+	srch  atomic.Int64 // requests to flakyNodeSearchPath served
 	nodes atomic.Pointer[string]
 }
 
-const flakyNodePath = "/_flaky/ping"
+const (
+	flakyNodePath       = "/_flaky/ping"
+	flakyNodeSearchPath = "/flaky-index/_search"
+)
 
 func newFlakyNode(t *testing.T, name string) *flakyNode {
 	t.Helper()
@@ -50,6 +56,8 @@ func newFlakyNode(t *testing.T, name string) *flakyNode {
 			body = *n.nodes.Load()
 		case flakyNodePath:
 			n.hits.Add(1)
+		case flakyNodeSearchPath:
+			n.srch.Add(1)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, body)
@@ -110,13 +118,14 @@ func TestDeadNodeRecoversWithoutDiscovery(t *testing.T) {
 				require.NoError(t, tp.DiscoverNodes(t.Context()))
 			}
 
-			send := func() {
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, flakyNodePath, nil)
+			sendPath := func(path string) {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 				require.NoError(t, err)
 				if res, err := tp.Request(req); err == nil {
 					res.Body.Close()
 				}
 			}
+			send := func() { sendPath(flakyNodePath) }
 			// requireServing sends requests until every node has served some.
 			requireServing := func(msg string) {
 				t.Helper()
@@ -125,6 +134,28 @@ func TestDeadNodeRecoversWithoutDiscovery(t *testing.T) {
 					send()
 					return a.hits.Load()-a0 >= 5 && b.hits.Load()-b0 >= 5
 				}, 10*time.Second, time.Millisecond, msg)
+
+				// An index request goes through a scoring poolRouter.
+				s0 := a.srch.Load() + b.srch.Load()
+				require.Eventually(t, func() bool {
+					sendPath(flakyNodeSearchPath)
+					return a.srch.Load()+b.srch.Load()-s0 >= 5
+				}, 10*time.Second, time.Millisecond, msg+": index requests must be served")
+
+				// After discovery the router's policy pools hold the nodes, and
+				// the search router has to score them, not pass every request
+				// through from its inner policy because its sorted snapshot is
+				// still the empty one from when they were all dead.
+				if tc.discover {
+					require.Eventually(t, func() bool {
+						for _, conns := range searchRouterConns(tp.router) {
+							if len(conns) == 2 {
+								return true
+							}
+						}
+						return false
+					}, 10*time.Second, 10*time.Millisecond, msg+": the search router must score both nodes")
+				}
 			}
 			pool, ok := tp.mu.connectionPool.(*multiServerPool)
 			require.True(t, ok)
@@ -191,4 +222,157 @@ func TestRoutedOutcomeIgnoresRemovedConnection(t *testing.T) {
 	pool, ok := tp.mu.connectionPool.(*multiServerPool)
 	require.True(t, ok)
 	require.NotContains(t, pool.connections(), removed)
+}
+
+// searchRouterConns returns the sorted connection snapshot of every search
+// poolRouter in the policy tree.
+func searchRouterConns(p any) [][]*Connection {
+	var out [][]*Connection
+	if r, ok := p.(*poolRouter); ok && r.poolName == poolSearch {
+		r.mu.RLock()
+		out = append(out, r.mu.sortedConns)
+		r.mu.RUnlock()
+	}
+	if w, ok := p.(policyTreeWalker); ok {
+		for _, c := range w.childPolicies() {
+			out = append(out, searchRouterConns(c)...)
+		}
+	}
+	return out
+}
+
+func okHealthCheck(calls *atomic.Int64) HealthCheckFunc {
+	return func(context.Context, *Connection, *url.URL) (*http.Response, error) {
+		calls.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}
+}
+
+func deadTestConn() *Connection {
+	conn := &Connection{URL: &url.URL{Scheme: "http", Host: "node1"}, URLString: "http://node1"}
+	conn.weight.Store(1)
+	conn.state.Store(int64(newConnState(lcDead)))
+	conn.failures.Store(1)
+	conn.mu.Lock()
+	conn.storeDeadSince(time.Now().UTC())
+	conn.mu.Unlock()
+	return conn
+}
+
+func newResurrectTestPool(hc HealthCheckFunc, dead ...*Connection) *multiServerPool {
+	pool := &multiServerPool{
+		name:                         "test",
+		resurrectTimeoutFactorCutoff: defaultResurrectTimeoutFactorCutoff,
+		jitterScale:                  defaultJitterScale,
+	}
+	pool.mu.healthCheck = hc
+	pool.mu.ready = []*Connection{}
+	pool.mu.dead = dead
+	return pool
+}
+
+// TestOnResurrectedGetsPoolHealthCheck checks that the router sync after a
+// resurrection uses the check of the pool that resurrected the connection,
+// not always the configured one: discovery swaps the allConns pool's check
+// for DefaultHealthCheck and passes that to router.CheckDead too.
+func TestOnResurrectedGetsPoolHealthCheck(t *testing.T) {
+	var poolChecks atomic.Int64
+	conn := deadTestConn()
+	pool := newResurrectTestPool(okHealthCheck(&poolChecks), conn)
+
+	got := make(chan HealthCheckFunc, 1)
+	pool.mu.onResurrected = func(hc HealthCheckFunc) { got <- hc }
+
+	pool.scheduleResurrect(t.Context(), conn)
+
+	var hc HealthCheckFunc
+	select {
+	case hc = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("onResurrected was not called")
+	}
+	require.NotNil(t, hc)
+	before := poolChecks.Load()
+	res, err := hc(t.Context(), conn, conn.URL)
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, before+1, poolChecks.Load(), "onResurrected must get the pool's own health check")
+}
+
+// TestPromoteFromOverloadedResumesResurrection checks that a dead connection
+// whose resurrection loop stopped because it was overload-demoted is health
+// checked again once the overload clears, with no discovery to rescue it.
+func TestPromoteFromOverloadedResumesResurrection(t *testing.T) {
+	var checks atomic.Int64
+	conn := deadTestConn()
+	conn.setLifecycleBit(lcOverloaded)
+	pool := newResurrectTestPool(okHealthCheck(&checks), conn)
+
+	// The loop that was running when the node got overloaded exits on its
+	// first attempt and leaves the connection dead.
+	pool.scheduleResurrect(t.Context(), conn)
+	require.Eventually(t, func() bool {
+		conn.mu.RLock()
+		defer conn.mu.RUnlock()
+		return conn.mu.checkStartedAt.IsZero()
+	}, 5*time.Second, time.Millisecond, "the resurrection loop must stop on an overloaded connection")
+	require.Zero(t, checks.Load())
+
+	pool.promoteFromOverloaded(conn)
+
+	require.Eventually(t, func() bool {
+		pool.mu.RLock()
+		defer pool.mu.RUnlock()
+		return len(pool.mu.ready) == 1 && len(pool.mu.dead) == 0
+	}, 5*time.Second, 10*time.Millisecond, "the connection must be health checked and resurrected")
+	require.Positive(t, checks.Load())
+}
+
+// TestCheckDeadDoesNotListConnectionTwice runs checkDead concurrently, as the
+// allConns pool's resurrection loops and discovery do through the router, on a
+// connection that another pool has already resurrected. Each call works from
+// its own snapshot of the dead list, and only one may move it to ready.
+func TestCheckDeadDoesNotListConnectionTwice(t *testing.T) {
+	var checks atomic.Int64
+	hc := okHealthCheck(&checks)
+
+	t.Run("fast path", func(t *testing.T) {
+		for range 50 {
+			conn := deadTestConn()
+			pool := newResurrectTestPool(hc, conn)
+			conn.mu.Lock()
+			conn.markAsReadyWithLock() // resurrected by the allConns pool
+			conn.mu.Unlock()
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Go(func() {
+					<-start
+					require.NoError(t, pool.checkDead(t.Context(), hc))
+				})
+			}
+			close(start)
+			wg.Wait()
+
+			pool.mu.RLock()
+			ready, dead := len(pool.mu.ready), len(pool.mu.dead)
+			pool.mu.RUnlock()
+			require.Equal(t, 1, ready, "the connection must be listed once")
+			require.Zero(t, dead)
+		}
+	})
+
+	t.Run("health check path", func(t *testing.T) {
+		conn := deadTestConn()
+		pool := newResurrectTestPool(hc, conn)
+		pool.checkDeadOne(t.Context(), conn, hc)
+		// A second check from a stale snapshot, after conn left the dead list.
+		pool.checkDeadOne(t.Context(), conn, hc)
+
+		pool.mu.RLock()
+		defer pool.mu.RUnlock()
+		require.Len(t, pool.mu.ready, 1, "the connection must be listed once")
+		require.Empty(t, pool.mu.dead)
+	})
 }

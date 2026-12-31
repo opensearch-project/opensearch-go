@@ -60,9 +60,10 @@ type multiServerPool struct {
 		healthCheck HealthCheckFunc
 
 		// onResurrected runs, without locks held, after a scheduleResurrect loop
-		// ends with its connection alive. Set only on the transport's allConns
-		// pool, and only when a router is in use: see syncRouterAfterResurrect.
-		onResurrected func()
+		// ends with its connection alive, and gets the pool's health check.
+		// Set only on the transport's allConns pool, and only when a router is
+		// in use: see syncRouterAfterResurrect.
+		onResurrected func(healthCheck HealthCheckFunc)
 	}
 
 	// selector determines how the pool picks the next connection from the
@@ -329,6 +330,11 @@ func (cp *multiServerPool) hasAvailableConnsWithLock() bool {
 // connection that comes back between discoveries has to turn its policy on
 // again without one. A client may only ever discover once, when every
 // discovered connection is still dead and the policies start out disabled.
+//
+// The leaf policies set the bit both ways here, under the pool lock, as their
+// DiscoveryUpdate does, so the last write always matches the pool. The parents
+// (PolicyChain, MuxPolicy) only ever turn it on in CheckDead; see the note in
+// PolicyChain.CheckDead about their unlocked DiscoveryUpdate.
 func (cp *multiServerPool) checkDeadAndSetEnabled(ctx context.Context, healthCheck HealthCheckFunc, state *atomic.Int32) error {
 	err := cp.checkDead(ctx, healthCheck)
 
