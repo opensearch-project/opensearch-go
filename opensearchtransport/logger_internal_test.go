@@ -526,6 +526,78 @@ func TestLogRoundTripNilResponse(t *testing.T) {
 	}
 }
 
+// The client logs a failed discovery on start with neither a request nor a
+// response, so every built-in logger has to print the error without them.
+func TestLogRoundTripNilRequest(t *testing.T) {
+	t.Parallel()
+
+	roundTripErr := errors.New("discovery failed\nno seed answered")
+	start := time.Date(2026, 11, 4, 20, 41, 16, 0, time.UTC)
+
+	tests := []struct {
+		name      string
+		logger    func(io.Writer) Logger
+		want      string // for a nil request
+		wantNoURL string // for a request with a nil URL
+	}{
+		{
+			name: "TextLogger",
+			logger: func(w io.Writer) Logger {
+				return &TextLogger{Output: w, EnableRequestBody: true, EnableResponseBody: true}
+			},
+			want:      "2026-11-04T20:41:16Z - - [status:-1 request:1ms]\n! ERROR: discovery failed\nno seed answered\n",
+			wantNoURL: "2026-11-04T20:41:16Z GET - [status:-1 request:1ms]\n! ERROR: discovery failed\nno seed answered\n",
+		},
+		{
+			name:   "ColorLogger",
+			logger: func(w io.Writer) Logger { return &ColorLogger{Output: w} },
+			want: "     - \x1b[1;4m-\x1b[0m \x1b[31;4mERROR\x1b[0m \x1b[2m1ms\x1b[0m\n" +
+				"\x1b[31;1m>> ERROR \x1b[31mdiscovery failed\nno seed answered\x1b[0m\n",
+			wantNoURL: "   GET \x1b[1;4m-\x1b[0m \x1b[31;4mERROR\x1b[0m \x1b[2m1ms\x1b[0m\n" +
+				"\x1b[31;1m>> ERROR \x1b[31mdiscovery failed\nno seed answered\x1b[0m\n",
+		},
+		{
+			name: "CurlLogger",
+			logger: func(w io.Writer) Logger {
+				return &CurlLogger{Output: w, EnableRequestBody: true, EnableResponseBody: true}
+			},
+			want:      "# ERROR: discovery failed\n# ERROR: no seed answered\n# => 2026-11-04T20:41:16Z [] 1ms\n\n",
+			wantNoURL: "curl -X GET '?pretty'\n# => 2026-11-04T20:41:16Z [] 1ms\n\n",
+		},
+		{
+			name: "JSONLogger",
+			logger: func(w io.Writer) Logger {
+				return &JSONLogger{Output: w, EnableRequestBody: true, EnableResponseBody: true}
+			},
+			want: `{"@timestamp":"2026-11-04T20:41:16Z","event":{"duration":1000000},` +
+				`"http":{"request":{},"response":{"status_code":-1}},` +
+				`"error":{"message":"discovery failed\nno seed answered"}}` + "\n",
+			wantNoURL: `{"@timestamp":"2026-11-04T20:41:16Z","event":{"duration":1000000},` +
+				`"http":{"request":{"method":"GET"},"response":{"status_code":-1}},` +
+				`"error":{"message":"discovery failed\nno seed answered"}}` + "\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var dst strings.Builder
+			require.NotPanics(t, func() {
+				require.NoError(t, tt.logger(&dst).LogRoundTrip(nil, nil, roundTripErr, start, time.Millisecond))
+			})
+			require.Equal(t, tt.want, dst.String())
+
+			dst.Reset()
+			require.NotPanics(t, func() {
+				req := &http.Request{Method: http.MethodGet}
+				require.NoError(t, tt.logger(&dst).LogRoundTrip(req, nil, roundTripErr, start, time.Millisecond))
+			})
+			require.Equal(t, tt.wantNoURL, dst.String())
+		})
+	}
+}
+
 // debugRecordPrefixLen is the width of the fixed timestamp-and-level prefix
 // textDebugLogger writes ahead of every record.
 const debugRecordPrefixLen = len("[15:04:05.000] DEBUG    ")

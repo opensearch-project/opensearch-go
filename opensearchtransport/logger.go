@@ -160,12 +160,24 @@ type textDebugLogger struct {
 	mu sync.Mutex
 }
 
+// noRequest stands for the method and the URL in the log line of a round trip
+// without a request. The client logs a failed discovery on start that way.
+const noRequest = "-"
+
 // LogRoundTrip prints the information about request and response.
 func (l *TextLogger) LogRoundTrip(req *http.Request, res *http.Response, err error, start time.Time, dur time.Duration) error {
+	method, target := noRequest, noRequest
+	if req != nil {
+		method = req.Method
+		if req.URL != nil {
+			target = req.URL.String()
+		}
+	}
+
 	fmt.Fprintf(l.Output, "%s %s %s [status:%d request:%s]\n", // #nosec G705
 		start.Format(time.RFC3339),
-		req.Method,
-		req.URL.String(),
+		method,
+		target,
 		resStatusCode(res),
 		dur.Truncate(time.Millisecond),
 	)
@@ -199,7 +211,14 @@ func (l *TextLogger) ResponseBodyEnabled() bool { return l.EnableResponseBody }
 
 // LogRoundTrip prints the information about request and response.
 func (l *ColorLogger) LogRoundTrip(req *http.Request, res *http.Response, err error, _ time.Time, dur time.Duration) error {
-	query, _ := url.QueryUnescape(req.URL.RawQuery)
+	method, target, query := noRequest, noRequest, ""
+	if req != nil {
+		method = req.Method
+		if req.URL != nil {
+			target = req.URL.Scheme + "://" + req.URL.Host + req.URL.Path
+			query, _ = url.QueryUnescape(req.URL.RawQuery)
+		}
+	}
 	if query != "" {
 		query = "?" + query
 	}
@@ -226,11 +245,9 @@ func (l *ColorLogger) LogRoundTrip(req *http.Request, res *http.Response, err er
 	}
 
 	fmt.Fprintf(l.Output, // #nosec G705
-		"%6s \x1b[1;4m%s://%s%s\x1b[0m%s %s%s\x1b[0m \x1b[2m%s\x1b[0m\n",
-		req.Method,
-		req.URL.Scheme,
-		req.URL.Host,
-		req.URL.Path,
+		"%6s \x1b[1;4m%s\x1b[0m%s %s%s\x1b[0m \x1b[2m%s\x1b[0m\n",
+		method,
+		target,
 		query,
 		color,
 		status,
@@ -275,18 +292,30 @@ func (l *ColorLogger) RequestBodyEnabled() bool { return l.EnableRequestBody }
 // ResponseBodyEnabled returns true when the response body should be logged.
 func (l *ColorLogger) ResponseBodyEnabled() bool { return l.EnableResponseBody }
 
-// LogRoundTrip prints the information about request and response.
-func (l *CurlLogger) LogRoundTrip(req *http.Request, res *http.Response, _ error, start time.Time, dur time.Duration) error {
+// LogRoundTrip prints the information about request and response. Without a
+// request there is no command to print, so it prints err, as a comment.
+func (l *CurlLogger) LogRoundTrip(req *http.Request, res *http.Response, err error, start time.Time, dur time.Duration) error {
 	var b bytes.Buffer
+
+	if req == nil {
+		if err != nil {
+			logBodyAsText(&b, strings.NewReader(err.Error()), "# ERROR:")
+		}
+		fmt.Fprintf(&b, "# => %s [] %s\n\n", start.UTC().Format(time.RFC3339), dur.Truncate(time.Millisecond))
+		_, werr := b.WriteTo(l.Output)
+		return werr
+	}
 
 	var query string
 	qvalues := url.Values{}
-	for k, v := range req.URL.Query() {
-		if k == "pretty" {
-			continue
-		}
-		for _, qv := range v {
-			qvalues.Add(k, qv)
+	if req.URL != nil {
+		for k, v := range req.URL.Query() {
+			if k == "pretty" {
+				continue
+			}
+			for _, qv := range v {
+				qvalues.Add(k, qv)
+			}
 		}
 	}
 	if len(qvalues) > 0 {
@@ -322,7 +351,7 @@ func (l *CurlLogger) LogRoundTrip(req *http.Request, res *http.Response, _ error
 	}
 	b.WriteString("'")
 
-	if req != nil && req.Body != nil && req.Body != http.NoBody {
+	if req.Body != nil && req.Body != http.NoBody {
 		var buf bytes.Buffer
 		if req.GetBody != nil {
 			b, _ := req.GetBody()
@@ -359,8 +388,8 @@ func (l *CurlLogger) LogRoundTrip(req *http.Request, res *http.Response, _ error
 		b.WriteString("\n")
 	}
 
-	_, err := b.WriteTo(l.Output)
-	return err
+	_, werr := b.WriteTo(l.Output)
+	return werr
 }
 
 // RequestBodyEnabled returns true when the request body should be logged.
@@ -406,26 +435,30 @@ func (l *JSONLogger) LogRoundTrip(req *http.Request, res *http.Response, err err
 	appendInt(dur.Nanoseconds())
 	b.WriteRune('}')
 	// -- URL
-	b.WriteString(`,"url":{`)
-	b.WriteString(`"scheme":`)
-	appendQuote(req.URL.Scheme)
-	b.WriteString(`,"domain":`)
-	appendQuote(req.URL.Hostname())
-	if port := req.URL.Port(); port != "" {
-		b.WriteString(`,"port":`)
-		b.WriteString(port)
+	if req != nil && req.URL != nil {
+		b.WriteString(`,"url":{`)
+		b.WriteString(`"scheme":`)
+		appendQuote(req.URL.Scheme)
+		b.WriteString(`,"domain":`)
+		appendQuote(req.URL.Hostname())
+		if port := req.URL.Port(); port != "" {
+			b.WriteString(`,"port":`)
+			b.WriteString(port)
+		}
+		b.WriteString(`,"path":`)
+		appendQuote(req.URL.Path)
+		b.WriteString(`,"query":`)
+		appendQuote(req.URL.RawQuery)
+		b.WriteRune('}') // Close "url"
 	}
-	b.WriteString(`,"path":`)
-	appendQuote(req.URL.Path)
-	b.WriteString(`,"query":`)
-	appendQuote(req.URL.RawQuery)
-	b.WriteRune('}') // Close "url"
 	// -- HTTP
 	b.WriteString(`,"http":`)
 	// ---- Request
 	b.WriteString(`{"request":{`)
-	b.WriteString(`"method":`)
-	appendQuote(req.Method)
+	if req != nil {
+		b.WriteString(`"method":`)
+		appendQuote(req.Method)
+	}
 	if l.RequestBodyEnabled() && req != nil && req.Body != nil && req.Body != http.NoBody {
 		var buf bytes.Buffer
 		if req.GetBody != nil {

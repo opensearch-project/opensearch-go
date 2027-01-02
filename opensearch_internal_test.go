@@ -231,6 +231,29 @@ func TestClientConfiguration(t *testing.T) {
 		require.Equal(t, "http://localhost:8080", u)
 	})
 
+	t.Run("With failing DiscoverNodes on start and a built-in logger", func(t *testing.T) {
+		var out lockedBuffer
+		c, err := NewClient(
+			Config{
+				Addresses: []string{"http://localhost:8080"},
+				Transport: mockhttp.NewRoundTripFunc(t, func(*http.Request) (*http.Response, error) {
+					return nil, errors.New("cluster is down")
+				}),
+				DisableRetry:         true,
+				DiscoverNodesOnStart: new(true),
+				Logger:               &opensearchtransport.TextLogger{Output: &out},
+			},
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+
+		// Discovery runs on its own goroutine, and its failure has no request to log.
+		require.Eventually(t, func() bool {
+			return strings.Contains(out.String(), " - - [status:-1 ")
+		}, 5*time.Second, 5*time.Millisecond, "the failed discovery must be logged")
+		require.Contains(t, out.String(), "cluster is down")
+	})
+
 	t.Run("With failing creation", func(t *testing.T) {
 		_, err := NewClient(
 			Config{
@@ -241,6 +264,25 @@ func TestClientConfiguration(t *testing.T) {
 		)
 		require.ErrorIs(t, err, ErrCreateTransport)
 	})
+}
+
+// lockedBuffer is a buffer that the client's goroutines may log to while the test
+// reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestClientInterfe(t *testing.T) {
