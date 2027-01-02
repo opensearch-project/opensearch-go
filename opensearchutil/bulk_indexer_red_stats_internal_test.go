@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -250,9 +251,12 @@ func (h *gaugeHarness) release() { h.server.gate <- struct{}{} }
 func (h *gaugeHarness) requireGauges(inflight, queued, blocked uint64, why string) {
 	h.t.Helper()
 
-	stats := h.bi.Stats()
-	require.Equal(h.t, [3]uint64{inflight, queued, blocked},
-		[3]uint64{stats.InFlightRequests, stats.QueuedBuffers, stats.BlockedShards}, "in flight, queued, blocked: %s", why)
+	// The server may see a request before the scheduler has updated the gauges.
+	require.EventuallyWithT(h.t, func(c *assert.CollectT) {
+		stats := h.bi.Stats()
+		assert.Equal(c, [3]uint64{inflight, queued, blocked},
+			[3]uint64{stats.InFlightRequests, stats.QueuedBuffers, stats.BlockedShards}, "in flight, queued, blocked: %s", why)
+	}, 10*time.Second, time.Millisecond)
 }
 
 // TestBulkIndexerStatsGauges: InFlightRequests, QueuedBuffers and BlockedShards
